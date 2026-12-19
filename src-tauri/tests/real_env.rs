@@ -63,6 +63,23 @@ fn detects_real_installation() {
         println!("  {} v{} ({} bytes)", m.name, m.version, m.size_bytes);
     }
 
+    // Loader enabled-state file resolution (same logic as commands).
+    let saved = dirs
+        .iter()
+        .map(|d| geode::loader_saved_json(d))
+        .find(|p| p.is_file());
+    match saved {
+        Some(p) => {
+            let map = geode::loader_enabled_map(&p);
+            let disabled: Vec<_> = map.iter().filter(|(_, v)| !**v).map(|(k, _)| k.clone()).collect();
+            println!("loader state: {} ({} disabled)", p.display(), disabled.len());
+            for d in disabled.iter().take(10) {
+                println!("  disabled: {d}");
+            }
+        }
+        None => println!("loader saved.json not found under save dirs"),
+    }
+
     // Proton tools (Linux).
     #[cfg(target_os = "linux")]
     {

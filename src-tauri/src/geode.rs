@@ -119,6 +119,9 @@ pub async fn list_mods(
     page: u32,
 ) -> AppResult<IndexPage> {
     let mut url = format!("{INDEX_BASE}/mods?page={}", page.max(1));
+    if featured_only {
+        url.push_str("&featured=true");
+    }
     if let Some(q) = query {
         if !q.trim().is_empty() {
             url.push_str(&format!("&query={}", urlencoding(q)));
@@ -215,15 +218,21 @@ pub async fn get_mod_versions(id: &str) -> AppResult<Vec<ModVersion>> {
     Ok(out)
 }
 
-pub async fn get_mod(id: &str) -> AppResult<GeodeMod> {
+/// Fetch just the mod payload without the full version history — much cheaper
+/// for update checks across many installed mods.
+pub async fn get_mod_meta(id: &str) -> AppResult<GeodeMod> {
     let url = format!("{INDEX_BASE}/mods/{}", urlencoding(id));
     let resp: ApiResponse<GeodeMod> = http_client()?.get(&url).send().await?.json().await?;
     if !resp.error.is_empty() {
         return Err(AppError::msg(format!("Geode index error: {}", resp.error)));
     }
-    let mut m = resp
-        .payload
-        .ok_or_else(|| AppError::NotFound(format!("mod {id}")))?;
+    resp.payload
+        .map(normalize_mod)
+        .ok_or_else(|| AppError::NotFound(format!("mod {id}")))
+}
+
+pub async fn get_mod(id: &str) -> AppResult<GeodeMod> {
+    let mut m = get_mod_meta(id).await?;
     // Replace the embedded latest-only version list with the full history so
     // version selection, dependency info and update checks have real data.
     if let Ok(all) = get_mod_versions(id).await {
@@ -284,9 +293,79 @@ pub struct InstalledMod {
     pub geode_req: Option<String>,
     #[serde(default)]
     pub gd_req: serde_json::Value,
+    /// Whether Geode will load the mod (from the loader's `saved.json`).
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     pub path: PathBuf,
     pub size_bytes: u64,
     pub modified_at: i64,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Path of the Geode loader state file inside a GeometryDash config dir.
+/// Geode records per-mod load state as `should-load-<modid>` keys in
+/// `geode/mods/geode.loader/saved.json` under the game's config directory
+/// (the same directory that holds the save files).
+pub fn loader_saved_json(save_dir: &Path) -> PathBuf {
+    save_dir.join("geode/mods/geode.loader/saved.json")
+}
+
+/// Read the `should-load-<modid>` flags from a loader `saved.json`.
+/// Mods without an explicit key default to enabled.
+pub fn loader_enabled_map(path: &Path) -> std::collections::HashMap<String, bool> {
+    let mut map = std::collections::HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(obj) = v.as_object() {
+                for (k, val) in obj {
+                    if let Some(id) = k.strip_prefix("should-load-") {
+                        if let Some(b) = val.as_bool() {
+                            map.insert(id.to_string(), b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Set `should-load-<modid>` in the loader state file, creating it when the
+/// file does not exist yet. Other keys are preserved.
+pub fn set_loader_enabled(path: &Path, mod_id: &str, enabled: bool) -> AppResult<()> {
+    let mut v: serde_json::Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+    v[format!("should-load-{mod_id}")] = serde_json::Value::Bool(enabled);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::util::atomic_write(path, serde_json::to_string_pretty(&v)?.as_bytes())
+}
+
+/// Remove all loader state keys belonging to a mod (used on uninstall).
+pub fn remove_loader_mod_state(path: &Path, mod_id: &str) -> AppResult<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return Ok(()),
+    };
+    let mut v: serde_json::Value = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) if v.is_object() => v,
+        _ => return Ok(()),
+    };
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove(&format!("should-load-{mod_id}"));
+        obj.remove(&format!("is-pinned-{mod_id}"));
+        if let Some(serde_json::Value::Array(list)) = obj.get_mut("recently-updated") {
+            list.retain(|e| e.get("id").and_then(|i| i.as_str()) != Some(mod_id));
+        }
+    }
+    crate::util::atomic_write(path, serde_json::to_string_pretty(&v)?.as_bytes())
 }
 
 fn read_mod_json_from_geode(path: &Path) -> Option<serde_json::Value> {
@@ -300,6 +379,15 @@ fn read_mod_json_from_geode(path: &Path) -> Option<serde_json::Value> {
 }
 
 pub fn list_installed_mods(game_dir: &Path) -> AppResult<Vec<InstalledMod>> {
+    list_installed_mods_with_enabled(game_dir, &std::collections::HashMap::new())
+}
+
+/// Like `list_installed_mods`, but marks each mod's enabled state from the
+/// loader's `saved.json` flags.
+pub fn list_installed_mods_with_enabled(
+    game_dir: &Path,
+    enabled_map: &std::collections::HashMap<String, bool>,
+) -> AppResult<Vec<InstalledMod>> {
     let mods_dir = game_dir.join("geode/mods");
     let mut out = Vec::new();
     if !mods_dir.is_dir() {
@@ -321,14 +409,16 @@ pub fn list_installed_mods(game_dir: &Path) -> AppResult<Vec<InstalledMod>> {
             .unwrap_or(0);
         let json = read_mod_json_from_geode(&p);
         let get = |k: &str| json.as_ref().and_then(|j| j.get(k)).cloned();
+        let id = get("id")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_else(|| {
+                name.trim_end_matches(".geode")
+                    .trim_end_matches(".disabled")
+                    .to_string()
+            });
+        let enabled = enabled_map.get(&id).copied().unwrap_or(true);
         out.push(InstalledMod {
-            id: get("id")
-                .and_then(|v| v.as_str().map(String::from))
-                .unwrap_or_else(|| {
-                    name.trim_end_matches(".geode")
-                        .trim_end_matches(".disabled")
-                        .to_string()
-                }),
+            id,
             name: get("name")
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| name.clone()),
@@ -343,6 +433,7 @@ pub fn list_installed_mods(game_dir: &Path) -> AppResult<Vec<InstalledMod>> {
                 .unwrap_or_default(),
             geode_req: get("geode").and_then(|v| v.as_str().map(String::from)),
             gd_req: get("gd").unwrap_or(serde_json::Value::Null),
+            enabled,
             path: p,
             size_bytes: meta.len(),
             modified_at,
@@ -391,5 +482,40 @@ mod tests {
         let m = normalize_mod(m);
         assert_eq!(m.versions.len(), 1);
         assert_eq!(m.versions[0].version, "1.0.1");
+    }
+
+    #[test]
+    fn loader_enabled_state_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("geode/mods/geode.loader/saved.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"should-load-a.b":true,"other-key":1}"#).unwrap();
+
+        let map = loader_enabled_map(&path);
+        assert_eq!(map.get("a.b"), Some(&true));
+        assert_eq!(map.get("missing"), None);
+
+        set_loader_enabled(&path, "a.b", false).unwrap();
+        set_loader_enabled(&path, "c.d", true).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["should-load-a.b"], false);
+        assert_eq!(v["should-load-c.d"], true);
+        assert_eq!(v["other-key"], 1);
+
+        remove_loader_mod_state(&path, "a.b").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v.get("should-load-a.b").is_none());
+        assert_eq!(v["should-load-c.d"], true);
+    }
+
+    #[test]
+    fn set_loader_enabled_creates_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nested/geode.loader/saved.json");
+        set_loader_enabled(&path, "x.y", false).unwrap();
+        assert!(path.is_file());
+        assert_eq!(loader_enabled_map(&path).get("x.y"), Some(&false));
     }
 }

@@ -147,6 +147,17 @@ pub async fn launch_game(state: State<'_, Arc<AppState>>) -> AppResult<String> {
     Ok("launch requested".into())
 }
 
+/// Locate the Geode loader `saved.json` for this install. Prefers an existing
+/// file; falls back to the first save dir so the file can be created on write.
+async fn loader_state_path(state: &AppState, info: &game::GameInfo) -> Option<PathBuf> {
+    let steam = resolve_steam(state).await.ok()?;
+    let dirs = game::save_dir_candidates(&steam.root, &info.install);
+    dirs.iter()
+        .map(|d| geode::loader_saved_json(d))
+        .find(|p| p.is_file())
+        .or_else(|| dirs.first().map(|d| geode::loader_saved_json(d)))
+}
+
 // ---------- geode index ----------
 
 #[tauri::command]
@@ -168,7 +179,11 @@ pub async fn list_installed_mods(
     state: State<'_, Arc<AppState>>,
 ) -> AppResult<Vec<geode::InstalledMod>> {
     let info = resolve_game(&state).await?;
-    geode::list_installed_mods(&info.install.game_dir)
+    let enabled = loader_state_path(&state, &info)
+        .await
+        .map(|p| geode::loader_enabled_map(&p))
+        .unwrap_or_default();
+    geode::list_installed_mods_with_enabled(&info.install.game_dir, &enabled)
 }
 
 #[tauri::command]
@@ -195,12 +210,14 @@ pub async fn install_mod(
         .cloned()
         .ok_or_else(|| AppError::msg("no installable version found"))?,
     };
+    let loader_state = loader_state_path(&state, &info).await;
     let installed = mods::install_mod(
         &info.install,
         &index_mod,
         &ver,
         info.gd_version.as_deref(),
         info.geode_version.as_deref(),
+        loader_state.as_deref(),
     )
     .await?;
     db::log_operation(
@@ -223,6 +240,9 @@ pub async fn uninstall_mod(
 ) -> AppResult<()> {
     let info = resolve_game(&state).await?;
     mods::uninstall_mod(&info.install, &mod_id).await?;
+    if let Some(p) = loader_state_path(&state, &info).await {
+        let _ = geode::remove_loader_mod_state(&p, &mod_id);
+    }
     db::log_operation(&state.pool, "uninstall_mod", Some(&mod_id), "ok", None).await?;
     let _ = app.emit("mods-changed", ());
     Ok(())
@@ -236,7 +256,20 @@ pub async fn set_mod_enabled(
     enabled: bool,
 ) -> AppResult<()> {
     let info = resolve_game(&state).await?;
-    mods::set_mod_enabled(&info.install, &mod_id, enabled).await?;
+    if info.running {
+        return Err(AppError::GameRunning);
+    }
+    let path = loader_state_path(&state, &info)
+        .await
+        .ok_or_else(|| AppError::msg("Geode config directory not found"))?;
+    // The mod must exist on disk for the toggle to mean anything.
+    let exists = geode::list_installed_mods(&info.install.game_dir)?
+        .iter()
+        .any(|m| m.id == mod_id);
+    if !exists {
+        return Err(AppError::NotFound(format!("mod {mod_id}")));
+    }
+    geode::set_loader_enabled(&path, &mod_id, enabled)?;
     db::log_operation(
         &state.pool,
         if enabled { "enable_mod" } else { "disable_mod" },
@@ -271,12 +304,14 @@ pub async fn update_mod(
     if !mods::version_newer(&ver.version, &installed.version) {
         return Ok(installed);
     }
+    let loader_state = loader_state_path(&state, &info).await;
     let new_installed = mods::install_mod(
         &info.install,
         &index_mod,
         &ver,
         info.gd_version.as_deref(),
         info.geode_version.as_deref(),
+        loader_state.as_deref(),
     )
     .await?;
     db::log_operation(

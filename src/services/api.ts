@@ -57,11 +57,11 @@ export interface GeodeMod {
 export interface ModVersion {
   name?: string;
   version: string;
-  description: string;
+  description?: string;
   download_link: string;
   hash: string | null;
   geode: string | null;
-  gd: Record<string, unknown>;
+  gd: unknown;
   status: string;
   early_load: boolean;
   requires_patching: boolean;
@@ -82,6 +82,7 @@ export interface InstalledMod {
   description: string;
   geode_req: string | null;
   gd_req: unknown;
+  enabled: boolean;
   path: string;
   size_bytes: number;
   modified_at: number;

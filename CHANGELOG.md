@@ -34,3 +34,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Mod installs select the newest *compatible* accepted version automatically.
 - Missing index dependencies are resolved and installed recursively.
 - `update_mod` is a no-op when the installed version is already current.
+
+## [1.0.3] - 2026-12-19
+
+### Fixed
+- Mod enable/disable now writes Geode's real loader state
+  (`should-load-<id>` in `geode.loader/saved.json`) instead of renaming
+  `.geode` files, which Geode ignores. Installed mods report their true
+  enabled state; uninstalling cleans up loader keys.
+- Featured filter is applied server-side (`featured=true`) instead of only
+  filtering the current page of results.
+- Update checks use the lightweight mod endpoint (full version history only
+  fetched when needed), making the installed-mods page much faster.
+
+### Added
+- Geode browser overhaul: debounced search, total mod count, tag chips,
+  installed-version badges, About/Changelog tabs, scrollable full version
+  history with per-version requirements and install buttons, clickable
+  dependency chips, and community links.
+- Mods page: enabled/disabled badges driven by real loader state and a
+  shortcut to the mod index.
+- Auto-installed dependencies are marked enabled in the loader state so
+  dependents actually load.

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useApp } from "../context";
 import { api, InstalledMod, ModVersion } from "../services/api";
 import { Card, SectionTitle, Badge, Button, Loading, EmptyState, ErrorBox } from "../components/ui";
-import { Search, Power, Trash2, ArrowUpCircle, PackageX } from "lucide-react";
+import { Search, Power, Trash2, ArrowUpCircle, PackageX, Store } from "lucide-react";
 
 export function ModsPage() {
-  const { toast, status, refreshStatus } = useApp();
+  const { toast, status, refreshStatus, navigate } = useApp();
   const [mods, setMods] = useState<InstalledMod[] | null>(null);
   const [updates, setUpdates] = useState<Map<string, ModVersion>>(new Map());
   const [query, setQuery] = useState("");
@@ -59,14 +59,19 @@ export function ModsPage() {
         title="Mods"
         subtitle="Installed Geode mods"
         action={
-          <div className="relative w-64">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter…"
-              className="w-full rounded-lg border border-border bg-panel2 py-2 pl-9 pr-3 text-sm outline-none focus:border-accent"
-            />
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => navigate("geode")}>
+              <Store className="h-4 w-4" /> Browse index
+            </Button>
+            <div className="relative w-64">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter…"
+                className="w-full rounded-lg border border-border bg-panel2 py-2 pl-9 pr-3 text-sm outline-none focus:border-accent"
+              />
+            </div>
           </div>
         }
       />
@@ -87,7 +92,7 @@ export function ModsPage() {
       ) : (
         <div className="space-y-2">
           {filtered.map((m) => {
-            const disabled = m.path.endsWith(".disabled");
+            const disabled = !m.enabled;
             const upd = updates.get(m.id);
             return (
               <Card key={m.id} className="py-3">

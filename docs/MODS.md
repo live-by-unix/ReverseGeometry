@@ -8,18 +8,18 @@ update availability, and compatibility warnings.
 
 | Action | Behavior |
 | --- | --- |
-| Install | Download from index → verify SHA-256 → extract to `geode/mods/` |
-| Update | Same path; existing file preserved in `.rg-backups/` |
-| Enable/Disable | Rewrites `enabled` in `mod.json` |
-| Uninstall | Removes the `.geode` archive after confirmation |
+| Install | Download from index → verify SHA-256 → place `.geode` in `geode/mods/` |
+| Update | Same path; picks newest compatible version; existing file kept as `.rgbackup` |
+| Enable/Disable | Writes `should-load-<id>` in Geode's `saved.json` loader state |
+| Uninstall | Removes the `.geode` archive and its loader state after confirmation |
 
 All mutations check that Geometry Dash is not running first.
 
 ## Dependencies
 
-Index metadata lists required mods. RG warns when a dependency is missing
-and offers to install it; it does not auto-resolve transitive deps beyond
-one level (documented limitation).
+Index metadata lists required mods. RG resolves missing dependencies
+recursively at install time, installing the newest compatible version of each
+and re-enabling any that were previously disabled.
 
 ## Compatibility
 

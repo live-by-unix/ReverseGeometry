@@ -235,12 +235,15 @@ pub fn select_version<'a>(
 /// Install a mod version, including any missing index dependencies (installed
 /// recursively, newest compatible version each). Downloads to temp, verifies,
 /// backs up any existing file, then atomically places the `.geode`.
+/// `loader_state` is the Geode loader `saved.json` path; auto-installed
+/// dependencies are marked enabled there so they actually load.
 pub async fn install_mod(
     game: &GameInstall,
     mod_: &GeodeMod,
     version: &ModVersion,
     gd_version: Option<&str>,
     geode_version: Option<&str>,
+    loader_state: Option<&Path>,
 ) -> AppResult<InstalledMod> {
     install_mod_inner(
         game,
@@ -248,18 +251,21 @@ pub async fn install_mod(
         version,
         gd_version,
         geode_version,
+        loader_state,
         &mut std::collections::HashSet::new(),
         0,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn install_mod_inner(
     game: &GameInstall,
     mod_: &GeodeMod,
     version: &ModVersion,
     gd_version: Option<&str>,
     geode_version: Option<&str>,
+    loader_state: Option<&Path>,
     visited: &mut std::collections::HashSet<String>,
     depth: u32,
 ) -> AppResult<InstalledMod> {
@@ -296,16 +302,23 @@ async fn install_mod_inner(
                 .ok_or_else(|| {
                     AppError::msg(format!("no installable version of dependency {}", dep.id))
                 })?;
-            Box::pin(install_mod_inner(
+            let dep_result = Box::pin(install_mod_inner(
                 game,
                 &dep_mod,
                 &dep_ver,
                 gd_version,
                 geode_version,
+                loader_state,
                 visited,
                 depth + 1,
             ))
             .await?;
+            // A dependency that was previously disabled must be enabled or the
+            // dependent mod will fail to load.
+            if let Some(p) = loader_state {
+                let _ = geode::set_loader_enabled(p, &dep.id, true);
+            }
+            let _ = dep_result;
         }
     }
 
@@ -350,25 +363,6 @@ pub async fn uninstall_mod(game: &GameInstall, mod_id: &str) -> AppResult<()> {
     Err(AppError::NotFound(format!("mod {mod_id}")))
 }
 
-/// Geode has no first-class enable flag inside `.geode`; the loader respects
-/// a `.disabled` suffix convention used by community tooling and Geode's own
-/// `enabled` setting in `geode/mods` settings store. We implement enable /
-/// disable by renaming the package file, which Geode skips on load.
-pub async fn set_mod_enabled(game: &GameInstall, mod_id: &str, enabled: bool) -> AppResult<()> {
-    ensure_game_closed(&game.game_dir)?;
-    let dir = mods_dir(&game.game_dir);
-    let on = dir.join(format!("{mod_id}.geode"));
-    let off = dir.join(format!("{mod_id}.geode.disabled"));
-    if enabled {
-        if off.exists() {
-            tokio::fs::rename(&off, &on).await?;
-        }
-    } else if on.exists() {
-        tokio::fs::rename(&on, &off).await?;
-    }
-    Ok(())
-}
-
 /// Newest accepted (installable) version in a mod's version list.
 pub fn latest_accepted(versions: &[ModVersion]) -> Option<ModVersion> {
     let mut best: Option<&ModVersion> = None;
@@ -383,10 +377,16 @@ pub fn latest_accepted(versions: &[ModVersion]) -> Option<ModVersion> {
     best.cloned()
 }
 
-/// Find the latest accepted index version for a mod id.
+/// Find the latest accepted index version for a mod id. Uses the cheap mod
+/// endpoint first (it embeds the latest version); falls back to the full
+/// version history when the embedded list has nothing installable.
 pub async fn latest_index_version(mod_id: &str) -> AppResult<Option<ModVersion>> {
-    let m = geode::get_mod(mod_id).await?;
-    Ok(latest_accepted(&m.versions))
+    let m = geode::get_mod_meta(mod_id).await?;
+    if let Some(v) = latest_accepted(&m.versions) {
+        return Ok(Some(v));
+    }
+    let full = geode::get_mod(mod_id).await?;
+    Ok(latest_accepted(&full.versions))
 }
 
 /// Check installed mods against the index; returns (mod, latest_version, update_available).
