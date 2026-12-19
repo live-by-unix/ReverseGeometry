@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ReverseGeometry",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.reversegeometry.rg",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -40,15 +40,23 @@
     "longDescription": "ReverseGeometry is a desktop companion for Geometry Dash: Steam integration, Geode mod management, save backups, Proton tools and Boomlings account support.",
     "copyright": "Copyright 2026 ReverseGeometry contributors",
     "linux": {
-      "deb": { "depends": [] },
-      "appimage": { "bundleMediaFramework": false }
+      "deb": {
+        "depends": []
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     },
     "macOS": {
       "minimumSystemVersion": "10.15"
     },
     "windows": {
-      "nsis": { "installMode": "currentUser" },
-      "wix": { "language": "en-US" }
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": "en-US"
+      }
     }
   },
   "plugins": {}

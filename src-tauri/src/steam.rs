@@ -263,18 +263,31 @@ pub fn steam_running() -> bool {
     })
 }
 
-/// Launch the game through the Steam client URI.
-pub fn launch_game() -> AppResult<()> {
-    launch_uri(&format!("steam://rungameid/{GD_APP_ID}"))
+/// Launch the game through the Steam client URI, using the detected
+/// Steam installation so we don't depend on desktop URI-handler registration.
+pub fn launch_game(steam: &SteamInstall) -> AppResult<()> {
+    let uri = format!("steam://rungameid/{GD_APP_ID}");
+    launch_uri_via(&uri, steam)
 }
 
 pub fn launch_uri(uri: &str) -> AppResult<()> {
+    launch_uri_via(
+        uri,
+        &detect_steam().unwrap_or(SteamInstall {
+            root: PathBuf::new(),
+            client_type: "unknown".into(),
+        }),
+    )
+}
+
+fn launch_uri_via(uri: &str, steam: &SteamInstall) -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("cmd")
             .args(["/C", "start", "", uri])
             .spawn()
             .map_err(|e| AppError::msg(format!("failed to launch Steam URI: {e}")))?;
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -282,21 +295,42 @@ pub fn launch_uri(uri: &str) -> AppResult<()> {
             .arg(uri)
             .spawn()
             .map_err(|e| AppError::msg(format!("failed to launch Steam URI: {e}")))?;
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
-        // Prefer xdg-open; fall back to steam binary directly.
-        match std::process::Command::new("xdg-open").arg(uri).spawn() {
-            Ok(_) => {}
-            Err(_) => {
-                std::process::Command::new("steam")
-                    .arg(uri)
-                    .spawn()
-                    .map_err(|e| AppError::msg(format!("failed to launch Steam URI: {e}")))?;
+        // Steam accepts steam:// URIs as command-line arguments. Prefer the
+        // detected installation; fall back to PATH, then xdg-open.
+        let mut attempts: Vec<(String, Vec<String>)> = Vec::new();
+        if steam.client_type == "flatpak" {
+            attempts.push((
+                "flatpak".into(),
+                vec!["run".into(), "com.valvesoftware.Steam".into(), uri.into()],
+            ));
+        } else {
+            let sh = steam.root.join("steam.sh");
+            if sh.is_file() {
+                attempts.push((sh.display().to_string(), vec![uri.into()]));
+            }
+            let bin = steam.root.join("steam");
+            if bin.is_file() {
+                attempts.push((bin.display().to_string(), vec![uri.into()]));
+            }
+            attempts.push(("steam".into(), vec![uri.into()]));
+        }
+        attempts.push(("xdg-open".into(), vec![uri.into()]));
+        let mut last_err = None;
+        for (prog, args) in attempts {
+            match std::process::Command::new(&prog).args(&args).spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last_err = Some(format!("{prog}: {e}")),
             }
         }
+        Err(AppError::msg(format!(
+            "failed to launch Steam URI: {}",
+            last_err.unwrap_or_default()
+        )))
     }
-    Ok(())
 }
 
 /// Locate Steam's per-user config (localconfig.vdf) for Proton tool selection.

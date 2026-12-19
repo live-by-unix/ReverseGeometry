@@ -134,7 +134,8 @@ pub async fn launch_game(state: State<'_, Arc<AppState>>) -> AppResult<String> {
             "Steam is not running. Start Steam and try again.",
         ));
     }
-    steam::launch_game()?;
+    let steam = resolve_steam(&state).await?;
+    steam::launch_game(&steam)?;
     db::log_operation(
         &state.pool,
         "launch_game",
