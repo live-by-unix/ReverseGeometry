@@ -24,3 +24,8 @@ rescan. Without Geode, RG falls back to the Steam buildid.
 **Can I use RG without Geode?**
 Yes — backup, achievements (limited), Proton, and settings work; the mod
 browser requires Geode installed for installs to take effect.
+
+**Does RG update itself?**
+Settings can check GitHub Releases for a newer version and show release
+notes, but in-app download/install is not implemented — install updates
+manually from the release page. Checksums are published for every artifact.
