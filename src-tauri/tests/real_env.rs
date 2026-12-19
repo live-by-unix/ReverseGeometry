@@ -71,8 +71,16 @@ fn detects_real_installation() {
     match saved {
         Some(p) => {
             let map = geode::loader_enabled_map(&p);
-            let disabled: Vec<_> = map.iter().filter(|(_, v)| !**v).map(|(k, _)| k.clone()).collect();
-            println!("loader state: {} ({} disabled)", p.display(), disabled.len());
+            let disabled: Vec<_> = map
+                .iter()
+                .filter(|(_, v)| !**v)
+                .map(|(k, _)| k.clone())
+                .collect();
+            println!(
+                "loader state: {} ({} disabled)",
+                p.display(),
+                disabled.len()
+            );
             for d in disabled.iter().take(10) {
                 println!("  disabled: {d}");
             }

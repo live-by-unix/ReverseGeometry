@@ -325,10 +325,28 @@ async fn install_mod_inner(
     let dir = mods_dir(&game.game_dir);
     tokio::fs::create_dir_all(&dir).await?;
 
-    let tmp = dir.join(format!(".rg-tmp-{}", crate::util::now_unix()));
+    let tmp = dir.join(format!(
+        ".rg-tmp-{}-{}",
+        mod_.id.replace(
+            |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "_"
+        ),
+        crate::util::now_unix()
+    ));
     geode::download_mod(version, &tmp).await?;
 
-    let dest = dir.join(format!("{}.geode", mod_.id));
+    let safe_id: String = mod_
+        .id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dest = dir.join(format!("{safe_id}.geode"));
     // Never silently overwrite: if the file exists and differs, keep a backup.
     if dest.exists() {
         let bak = dest.with_extension("geode.rgbackup");
@@ -353,6 +371,10 @@ async fn install_mod_inner(
 pub async fn uninstall_mod(game: &GameInstall, mod_id: &str) -> AppResult<()> {
     ensure_game_closed(&game.game_dir)?;
     let dir = mods_dir(&game.game_dir);
+    // Mod ids are `author.name`; reject anything that could escape the dir.
+    if mod_id.contains('/') || mod_id.contains('\\') || mod_id.contains("..") {
+        return Err(AppError::msg("invalid mod id"));
+    }
     for suffix in [".geode", ".geode.disabled"] {
         let p = dir.join(format!("{mod_id}{suffix}"));
         if p.exists() {
@@ -390,17 +412,29 @@ pub async fn latest_index_version(mod_id: &str) -> AppResult<Option<ModVersion>>
 }
 
 /// Check installed mods against the index; returns (mod, latest_version, update_available).
+/// Index lookups run concurrently so a page of ~15 mods resolves in one round-trip.
 pub async fn check_updates(installed: &[InstalledMod]) -> Vec<(InstalledMod, Option<ModVersion>)> {
+    let mut handles = Vec::with_capacity(installed.len());
+    for (i, m) in installed.iter().enumerate() {
+        let id = m.id.clone();
+        handles.push(tokio::spawn(async move {
+            (i, latest_index_version(&id).await.ok().flatten())
+        }));
+    }
+    let mut latest: Vec<Option<ModVersion>> = vec![None; installed.len()];
+    for h in handles {
+        if let Ok((i, v)) = h.await {
+            latest[i] = v;
+        }
+    }
     let mut out = Vec::new();
-    for m in installed {
-        if let Ok(latest) = latest_index_version(&m.id).await {
-            let update = latest
-                .as_ref()
-                .map(|v| version_newer(&v.version, &m.version))
-                .unwrap_or(false);
-            if update {
-                out.push((m.clone(), latest));
-            }
+    for (m, v) in installed.iter().zip(latest) {
+        let update = v
+            .as_ref()
+            .map(|lv| version_newer(&lv.version, &m.version))
+            .unwrap_or(false);
+        if update {
+            out.push((m.clone(), v));
         }
     }
     out
