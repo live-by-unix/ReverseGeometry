@@ -1,0 +1,335 @@
+//! Mod install/update/enable/disable/uninstall operations.
+
+use crate::error::{AppError, AppResult};
+use crate::geode::{self, GeodeMod, InstalledMod, ModVersion};
+use crate::steam::GameInstall;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompatReport {
+    pub compatible: bool,
+    pub gd_ok: bool,
+    pub geode_ok: bool,
+    pub gd_requirement: Option<String>,
+    pub geode_requirement: Option<String>,
+    pub problems: Vec<String>,
+}
+
+/// Compare a required GD version spec against the installed version.
+/// Specs look like "2.2091", "*", or platform-keyed objects handled by caller.
+pub fn gd_version_matches(required: &serde_json::Value, platform_key: &str, installed: Option<&str>) -> bool {
+    match required {
+        serde_json::Value::String(s) => {
+            if s == "*" || s.is_empty() {
+                return true;
+            }
+            match (installed, semver::Version::parse(&normalize_gd(s))) {
+                (Some(inst), Ok(req)) => {
+                    let inst_v = semver::Version::parse(&normalize_gd(inst));
+                    match inst_v {
+                        Ok(iv) => iv >= req,
+                        Err(_) => inst.starts_with(s.trim_start_matches('v')),
+                    }
+                }
+                _ => false,
+            }
+        }
+        serde_json::Value::Object(map) => {
+            // Platform-keyed: {"win": "2.2091", "mac": "*"}
+            if let Some(spec) = map.get(platform_key).or_else(|| map.get("*")) {
+                return gd_version_matches(spec, platform_key, installed);
+            }
+            // No matching platform key -> treat as unknown/unsupported.
+            false
+        }
+        _ => false,
+    }
+}
+
+fn normalize_gd(v: &str) -> String {
+    // GD versions "2.2091" -> semver "2.2091.0"
+    let v = v.trim().trim_start_matches('v');
+    let parts: Vec<&str> = v.split('.').collect();
+    match parts.len() {
+        1 => format!("{v}.0.0"),
+        2 => format!("{}.{}.0", parts[0], parts[1]),
+        _ => format!("{}.{}.{}", parts[0], parts[1], parts[2]),
+    }
+}
+
+fn geode_version_matches(required: Option<&str>, installed: Option<&str>) -> bool {
+    match (required, installed) {
+        (None, _) => true,
+        (Some("*"), Some(_)) => true,
+        (Some(req), Some(inst)) => {
+            let req = req.trim_start_matches('v');
+            let inst = inst.trim_start_matches('v');
+            match (
+                semver::Version::parse(&normalize_geode(req)),
+                semver::Version::parse(&normalize_geode(inst)),
+            ) {
+                (Ok(r), Ok(i)) => i >= r,
+                _ => inst == req,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn normalize_geode(v: &str) -> String {
+    let v = v.trim().trim_start_matches('v');
+    let parts: Vec<&str> = v.split('.').collect();
+    match parts.len() {
+        1 => format!("{v}.0.0"),
+        2 => format!("{}.{}.0", parts[0], parts[1]),
+        _ => v.to_string(),
+    }
+}
+
+pub fn platform_key() -> &'static str {
+    #[cfg(target_os = "windows")]
+    return "win";
+    #[cfg(target_os = "macos")]
+    return "mac";
+    #[cfg(target_os = "linux")]
+    return "win"; // GD on Linux runs the Windows build under Proton
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    return "win";
+}
+
+/// Evaluate whether a mod version can run on this installation.
+pub fn check_compat(
+    version: &ModVersion,
+    gd_version: Option<&str>,
+    geode_version: Option<&str>,
+) -> CompatReport {
+    let gd_req = version.gd.get(platform_key()).cloned().or_else(|| {
+        version.gd.get("*").cloned()
+    });
+    let gd_req_str = gd_req
+        .as_ref()
+        .and_then(|v| v.as_str().map(String::from))
+        .or_else(|| gd_req.as_ref().map(|v| v.to_string()));
+    let geode_req = version.geode.as_deref();
+
+    let gd_ok = match &gd_req {
+        None | Some(serde_json::Value::Null) => true,
+        Some(v) => gd_version_matches(v, platform_key(), gd_version),
+    };
+    let geode_ok = geode_version_matches(geode_req, geode_version);
+
+    let mut problems = Vec::new();
+    if !gd_ok {
+        problems.push(format!(
+            "requires GD {} but installed version is {}",
+            gd_req_str.as_deref().unwrap_or("unknown"),
+            gd_version.unwrap_or("unknown")
+        ));
+    }
+    if !geode_ok {
+        problems.push(format!(
+            "requires Geode {} but installed version is {}",
+            geode_req.unwrap_or("*"),
+            geode_version.unwrap_or("unknown")
+        ));
+    }
+    CompatReport {
+        compatible: gd_ok && geode_ok,
+        gd_ok,
+        geode_ok,
+        gd_requirement: gd_req_str,
+        geode_requirement: geode_req.map(String::from),
+        problems,
+    }
+}
+
+/// Ensure GD is not running before touching the mods directory.
+fn ensure_game_closed(game_dir: &Path) -> AppResult<()> {
+    if crate::steam::game_running(game_dir) {
+        Err(AppError::GameRunning)
+    } else {
+        Ok(())
+    }
+}
+
+fn mods_dir(game_dir: &Path) -> PathBuf {
+    game_dir.join("geode/mods")
+}
+
+/// Install a mod version. Downloads to temp, verifies, backs up any existing
+/// file, then atomically places the `.geode`.
+pub async fn install_mod(
+    game: &GameInstall,
+    mod_: &GeodeMod,
+    version: &ModVersion,
+    gd_version: Option<&str>,
+    geode_version: Option<&str>,
+) -> AppResult<InstalledMod> {
+    ensure_game_closed(&game.game_dir)?;
+    let compat = check_compat(version, gd_version, geode_version);
+    if !compat.compatible {
+        return Err(AppError::msg(format!(
+            "mod is not compatible: {}",
+            compat.problems.join("; ")
+        )));
+    }
+    let dir = mods_dir(&game.game_dir);
+    tokio::fs::create_dir_all(&dir).await?;
+
+    let tmp = dir.join(format!(".rg-tmp-{}", crate::util::now_unix()));
+    geode::download_mod(version, &tmp).await?;
+
+    let dest = dir.join(format!("{}.geode", mod_.id));
+    // Never silently overwrite: if the file exists and differs, keep a backup.
+    if dest.exists() {
+        let bak = dest.with_extension("geode.rgbackup");
+        let _ = tokio::fs::copy(&dest, &bak).await;
+    }
+    tokio::fs::rename(&tmp, &dest).await?;
+
+    // Also refresh Geode's extracted cache dir if present.
+    let unzipped = game.game_dir.join("geode/unzipped").join(&mod_.id);
+    if unzipped.exists() {
+        let _ = tokio::fs::remove_dir_all(&unzipped).await;
+    }
+
+    let installed = geode::list_installed_mods(&game.game_dir)?
+        .into_iter()
+        .find(|m| m.id == mod_.id)
+        .ok_or_else(|| AppError::msg("installed mod not found after install"))?;
+    Ok(installed)
+}
+
+/// Uninstall a mod by id (removes the `.geode` file, keeps resources).
+pub async fn uninstall_mod(game: &GameInstall, mod_id: &str) -> AppResult<()> {
+    ensure_game_closed(&game.game_dir)?;
+    let dir = mods_dir(&game.game_dir);
+    for suffix in [".geode", ".geode.disabled"] {
+        let p = dir.join(format!("{mod_id}{suffix}"));
+        if p.exists() {
+            tokio::fs::remove_file(&p).await?;
+            return Ok(());
+        }
+    }
+    Err(AppError::NotFound(format!("mod {mod_id}")))
+}
+
+/// Geode has no first-class enable flag inside `.geode`; the loader respects
+/// a `.disabled` suffix convention used by community tooling and Geode's own
+/// `enabled` setting in `geode/mods` settings store. We implement enable /
+/// disable by renaming the package file, which Geode skips on load.
+pub async fn set_mod_enabled(game: &GameInstall, mod_id: &str, enabled: bool) -> AppResult<()> {
+    ensure_game_closed(&game.game_dir)?;
+    let dir = mods_dir(&game.game_dir);
+    let on = dir.join(format!("{mod_id}.geode"));
+    let off = dir.join(format!("{mod_id}.geode.disabled"));
+    if enabled {
+        if off.exists() {
+            tokio::fs::rename(&off, &on).await?;
+        }
+    } else if on.exists() {
+        tokio::fs::rename(&on, &off).await?;
+    }
+    Ok(())
+}
+
+/// Find the latest accepted index version for a mod id.
+pub async fn latest_index_version(mod_id: &str) -> AppResult<Option<ModVersion>> {
+    let m = geode::get_mod(mod_id).await?;
+    Ok(m.versions
+        .into_iter()
+        .find(|v| v.status == "accepted" || v.status.is_empty()))
+}
+
+/// Check installed mods against the index; returns (mod, latest_version, update_available).
+pub async fn check_updates(installed: &[InstalledMod]) -> Vec<(InstalledMod, Option<ModVersion>)> {
+    let mut out = Vec::new();
+    for m in installed {
+        if let Ok(latest) = latest_index_version(&m.id).await {
+            let update = latest
+                .as_ref()
+                .map(|v| version_newer(&v.version, &m.version))
+                .unwrap_or(false);
+            if update {
+                out.push((m.clone(), latest));
+            }
+        }
+    }
+    out
+}
+
+/// Rough semver-ish comparison tolerant of "v" prefixes.
+pub fn version_newer(a: &str, b: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        v.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .filter_map(|p| p.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok())
+            .collect()
+    }
+    parts(a) > parts(b)
+}
+
+/// Resolve missing dependencies of a mod version from the index.
+pub async fn missing_dependencies(
+    version: &ModVersion,
+    installed_ids: &std::collections::HashSet<String>,
+) -> AppResult<Vec<geode::ModDependency>> {
+    let mut missing = Vec::new();
+    for dep in &version.dependencies {
+        if !installed_ids.contains(&dep.id) {
+            missing.push(dep.clone());
+        }
+    }
+    Ok(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gd_version_matching() {
+        let req = serde_json::json!("2.2091");
+        assert!(gd_version_matches(&req, "win", Some("2.2091")));
+        assert!(gd_version_matches(&req, "win", Some("2.2097")));
+        assert!(!gd_version_matches(&req, "win", Some("2.2081")));
+        assert!(!gd_version_matches(&req, "win", None));
+        assert!(gd_version_matches(&serde_json::json!("*"), "win", Some("2.1")));
+        let obj = serde_json::json!({"win": "2.2091", "mac": "2.2000"});
+        assert!(gd_version_matches(&obj, "win", Some("2.2091")));
+        assert!(!gd_version_matches(&obj, "win", Some("2.1999")));
+    }
+
+    #[test]
+    fn version_compare() {
+        assert!(version_newer("1.2.0", "1.1.9"));
+        assert!(version_newer("v2.0", "1.9.9"));
+        assert!(!version_newer("1.0.0", "1.0.0"));
+        assert!(!version_newer("1.0.0", "1.0.1"));
+    }
+
+    #[test]
+    fn compat_report() {
+        let v: ModVersion = serde_json::json!({
+            "version": "1.0.0",
+            "download_link": "https://x",
+            "gd": {"win": "2.2091"},
+            "geode": "6.0.0"
+        })
+        .pipe(|j| serde_json::from_value(j).unwrap());
+        let ok = check_compat(&v, Some("2.2091"), Some("6.1.0"));
+        assert!(ok.compatible);
+        let bad = check_compat(&v, Some("2.1000"), Some("6.1.0"));
+        assert!(!bad.compatible);
+        assert!(!bad.gd_ok);
+    }
+
+    trait Pipe: Sized {
+        fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+            f(self)
+        }
+    }
+    impl<T> Pipe for T {}
+}

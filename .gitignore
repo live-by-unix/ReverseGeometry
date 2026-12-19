@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+src-tauri/target/
+
+# Frontend build
+dist/
+
+# Tauri
+src-tauri/gen/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Local data / secrets — never commit
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+secrets/
+*.rgbackup
+diagnostics/
+
+# Test artifacts
+coverage/
+*.log
