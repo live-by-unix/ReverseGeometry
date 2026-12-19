@@ -153,10 +153,9 @@ pub async fn launch_game(state: State<'_, Arc<AppState>>) -> AppResult<String> {
 pub async fn list_index_mods(
     query: Option<String>,
     featured_only: bool,
-    limit: u32,
-    offset: u32,
+    page: u32,
 ) -> AppResult<geode::IndexPage> {
-    geode::list_mods(query.as_deref(), featured_only, limit.clamp(1, 100), offset).await
+    geode::list_mods(query.as_deref(), featured_only, page.max(1)).await
 }
 
 #[tauri::command]
@@ -184,14 +183,17 @@ pub async fn install_mod(
     let versions = index_mod.versions.clone();
     let ver = match version {
         Some(v) => versions
-            .into_iter()
-            .find(|x| x.version == v || x.version == format!("v{v}"))
-            .ok_or_else(|| AppError::msg(format!("version {v} not found")))?,
-        None => versions
             .iter()
-            .find(|x| x.status == "accepted" || x.status.is_empty())
+            .find(|x| x.version == v || x.version == format!("v{v}"))
             .cloned()
-            .ok_or_else(|| AppError::msg("no installable version found"))?,
+            .ok_or_else(|| AppError::msg(format!("version {v} not found")))?,
+        None => mods::select_version(
+            &versions,
+            info.gd_version.as_deref(),
+            info.geode_version.as_deref(),
+        )
+        .cloned()
+        .ok_or_else(|| AppError::msg("no installable version found"))?,
     };
     let installed = mods::install_mod(
         &info.install,
@@ -253,7 +255,40 @@ pub async fn update_mod(
     app: tauri::AppHandle,
     mod_id: String,
 ) -> AppResult<geode::InstalledMod> {
-    install_mod(state, app, mod_id, None).await
+    let info = resolve_game(&state).await?;
+    let installed = geode::list_installed_mods(&info.install.game_dir)?
+        .into_iter()
+        .find(|m| m.id == mod_id)
+        .ok_or_else(|| AppError::NotFound(format!("mod {mod_id}")))?;
+    let index_mod = geode::get_mod(&mod_id).await?;
+    let ver = mods::select_version(
+        &index_mod.versions,
+        info.gd_version.as_deref(),
+        info.geode_version.as_deref(),
+    )
+    .cloned()
+    .ok_or_else(|| AppError::msg("no installable version found"))?;
+    if !mods::version_newer(&ver.version, &installed.version) {
+        return Ok(installed);
+    }
+    let new_installed = mods::install_mod(
+        &info.install,
+        &index_mod,
+        &ver,
+        info.gd_version.as_deref(),
+        info.geode_version.as_deref(),
+    )
+    .await?;
+    db::log_operation(
+        &state.pool,
+        "update_mod",
+        Some(&mod_id),
+        "ok",
+        Some(&ver.version),
+    )
+    .await?;
+    let _ = app.emit("mods-changed", ());
+    Ok(new_installed)
 }
 
 #[tauri::command]
@@ -263,12 +298,13 @@ pub async fn check_mod_compat(
 ) -> AppResult<mods::CompatReport> {
     let info = resolve_game(&state).await?;
     let index_mod = geode::get_mod(&mod_id).await?;
-    let ver = index_mod
-        .versions
-        .iter()
-        .find(|x| x.status == "accepted" || x.status.is_empty())
-        .cloned()
-        .ok_or_else(|| AppError::msg("no installable version"))?;
+    let ver = mods::select_version(
+        &index_mod.versions,
+        info.gd_version.as_deref(),
+        info.geode_version.as_deref(),
+    )
+    .cloned()
+    .ok_or_else(|| AppError::msg("no installable version"))?;
     Ok(mods::check_compat(
         &ver,
         info.gd_version.as_deref(),

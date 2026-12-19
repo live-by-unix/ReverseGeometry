@@ -55,6 +55,7 @@ export interface GeodeMod {
 }
 
 export interface ModVersion {
+  name?: string;
   version: string;
   description: string;
   download_link: string;
@@ -190,12 +191,11 @@ export const api = {
     call<{ path: string; apps: number[] }[]>("get_libraries"),
   launchGame: () => call<string>("launch_game"),
 
-  listIndexMods: (query?: string, featured = false, limit = 50, offset = 0) =>
+  listIndexMods: (query?: string, featured = false, page = 1) =>
     call<IndexPage>("list_index_mods", {
       query: query ?? null,
       featuredOnly: featured,
-      limit,
-      offset,
+      page,
     }),
   getIndexMod: (id: string) => call<GeodeMod>("get_index_mod", { id }),
   listInstalledMods: () => call<InstalledMod[]>("list_installed_mods"),

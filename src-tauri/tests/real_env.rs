@@ -97,3 +97,32 @@ fn detects_real_installation() {
     println!("backup verified: {} files", verified.files.len());
     let _ = Path::new(&bk);
 }
+
+#[tokio::test]
+#[ignore = "hits the live Geode index"]
+async fn geode_index_lists_and_fetches_mods() {
+    let page = geode::list_mods(None, false, 1)
+        .await
+        .expect("index list failed");
+    println!("index total: {:?}, page: {}", page.total, page.mods.len());
+    assert!(!page.mods.is_empty());
+    for m in page.mods.iter().take(5) {
+        assert!(!m.name.is_empty(), "mod {} missing name", m.id);
+        println!(
+            "  {} ({}) v{}",
+            m.name,
+            m.id,
+            m.versions
+                .first()
+                .map(|v| v.version.as_str())
+                .unwrap_or("?")
+        );
+    }
+
+    // Full version history + dependencies for one mod.
+    let m = geode::get_mod(&page.mods[0].id)
+        .await
+        .expect("get_mod failed");
+    println!("{} versions: {}", m.id, m.versions.len());
+    assert!(!m.versions.is_empty());
+}

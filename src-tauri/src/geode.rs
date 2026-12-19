@@ -9,7 +9,11 @@ pub const INDEX_BASE: &str = "https://api.geode-sdk.org/v1";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeodeMod {
     pub id: String,
+    /// Display name. The index omits this at the top level and only provides
+    /// it inside each version object, so callers must run `normalize_mod`.
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub about: Option<String>,
@@ -42,9 +46,14 @@ pub struct ModDeveloper {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModVersion {
+    /// Mod display name (the index puts it on the version object).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
     pub version: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub download_link: String,
     #[serde(default)]
     pub hash: Option<String>,
@@ -102,13 +111,14 @@ fn http_client() -> AppResult<reqwest::Client> {
 }
 
 /// List/search mods from the index. `query` matches name/id/description.
+/// The index paginates with 1-based `page` (10 items per page); `offset` is
+/// silently ignored by the API.
 pub async fn list_mods(
     query: Option<&str>,
     featured_only: bool,
-    limit: u32,
-    offset: u32,
+    page: u32,
 ) -> AppResult<IndexPage> {
-    let mut url = format!("{INDEX_BASE}/mods?limit={limit}&offset={offset}");
+    let mut url = format!("{INDEX_BASE}/mods?page={}", page.max(1));
     if let Some(q) = query {
         if !q.trim().is_empty() {
             url.push_str(&format!("&query={}", urlencoding(q)));
@@ -127,15 +137,82 @@ pub async fn list_mods(
         .and_then(|d| d.as_array())
         .cloned()
         .unwrap_or_default();
-    let total = payload.get("total").and_then(|t| t.as_u64());
+    let total = payload
+        .get("count")
+        .or_else(|| payload.get("total"))
+        .and_then(|t| t.as_u64());
     let mut mods: Vec<GeodeMod> = data
         .into_iter()
-        .filter_map(|v| serde_json::from_value(v).ok())
+        .filter_map(|v| serde_json::from_value::<GeodeMod>(v).ok())
+        .map(normalize_mod)
         .collect();
     if featured_only {
         mods.retain(|m| m.featured);
     }
     Ok(IndexPage { mods, total })
+}
+
+/// The index stores the display name/description on each version object, not
+/// on the mod itself. Backfill them from the newest version when missing and
+/// drop versions that carry no download link.
+pub fn normalize_mod(mut m: GeodeMod) -> GeodeMod {
+    m.versions.retain(|v| !v.download_link.is_empty());
+    if m.name.is_empty() {
+        if let Some(v) = m.versions.first() {
+            m.name = v.name.clone();
+        }
+    }
+    if m.name.is_empty() {
+        m.name = m.id.clone();
+    }
+    if m.description.is_empty() {
+        if let Some(v) = m.versions.first() {
+            m.description = v.description.clone();
+        }
+    }
+    m
+}
+
+/// Fetch every released version of a mod (the mod payload only embeds the
+/// latest one). Returns an empty vec on failure so callers can fall back.
+pub async fn get_mod_versions(id: &str) -> AppResult<Vec<ModVersion>> {
+    let client = http_client()?;
+    let mut out = Vec::new();
+    // The index caps every endpoint at 10 items per page and paginates with a
+    // 1-based `page` parameter.
+    for page in 1..=50u32 {
+        let url = format!(
+            "{INDEX_BASE}/mods/{}/versions?page={}",
+            urlencoding(id),
+            page
+        );
+        let resp: ApiResponse<serde_json::Value> = client.get(&url).send().await?.json().await?;
+        if !resp.error.is_empty() {
+            return Err(AppError::msg(format!("Geode index error: {}", resp.error)));
+        }
+        let payload = resp
+            .payload
+            .ok_or_else(|| AppError::msg("empty versions response"))?;
+        let data = payload
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let n = data.len();
+        out.extend(
+            data.into_iter()
+                .filter_map(|v| serde_json::from_value::<ModVersion>(v).ok())
+                .filter(|v| !v.download_link.is_empty()),
+        );
+        if n < 10 {
+            break;
+        }
+    }
+    // The API ignores `offset` and repeats page 1 if asked past the end, so
+    // dedupe by version string as a safety net.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|v| seen.insert(v.version.clone()));
+    Ok(out)
 }
 
 pub async fn get_mod(id: &str) -> AppResult<GeodeMod> {
@@ -144,8 +221,17 @@ pub async fn get_mod(id: &str) -> AppResult<GeodeMod> {
     if !resp.error.is_empty() {
         return Err(AppError::msg(format!("Geode index error: {}", resp.error)));
     }
-    resp.payload
-        .ok_or_else(|| AppError::NotFound(format!("mod {id}")))
+    let mut m = resp
+        .payload
+        .ok_or_else(|| AppError::NotFound(format!("mod {id}")))?;
+    // Replace the embedded latest-only version list with the full history so
+    // version selection, dependency info and update checks have real data.
+    if let Ok(all) = get_mod_versions(id).await {
+        if !all.is_empty() {
+            m.versions = all;
+        }
+    }
+    Ok(normalize_mod(m))
 }
 
 fn urlencoding(s: &str) -> String {
@@ -283,5 +369,27 @@ mod tests {
     fn urlencoding_works() {
         assert_eq!(urlencoding("a b/c"), "a%20b%2Fc");
         assert_eq!(urlencoding("geode.node-ids"), "geode.node-ids");
+    }
+
+    #[test]
+    fn normalizes_real_index_shape() {
+        // The real index omits top-level name/description and puts them on the
+        // version objects; gd is a platform-keyed object.
+        let json = r#"{"id":"a.b","repository":null,"featured":false,"download_count":1,"developers":[],"tags":[],"links":{"source":null},"versions":[{"name":"Bee","description":"mod desc","version":"1.0.0","download_link":"https://x","hash":"abc","geode":"6.0.0","gd":{"win":"2.2091","mac-arm":"2.2091"},"status":"accepted","dependencies":[]}]}"#;
+        let m: GeodeMod = serde_json::from_value(serde_json::from_str(json).unwrap()).unwrap();
+        let m = normalize_mod(m);
+        assert_eq!(m.name, "Bee");
+        assert_eq!(m.description, "mod desc");
+        assert_eq!(m.versions[0].gd["win"], "2.2091");
+        assert_eq!(m.versions[0].dependencies.len(), 0);
+    }
+
+    #[test]
+    fn drops_versions_without_download() {
+        let json = r#"{"id":"a.b","versions":[{"name":"B","version":"1.0.0","download_link":""},{"name":"B","version":"1.0.1","download_link":"https://x"}]}"#;
+        let m: GeodeMod = serde_json::from_value(serde_json::from_str(json).unwrap()).unwrap();
+        let m = normalize_mod(m);
+        assert_eq!(m.versions.len(), 1);
+        assert_eq!(m.versions[0].version, "1.0.1");
     }
 }

@@ -5,23 +5,26 @@ import { Card, SectionTitle, Badge, Button, Loading, EmptyState, ErrorBox } from
 import { Search, Download, Star, ChevronLeft, ExternalLink } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
+// The Geode index caps responses at 10 items per page.
+const PAGE_SIZE = 10;
+
 export function GeodePage() {
   const { toast, status, refreshStatus } = useApp();
   const [query, setQuery] = useState("");
   const [featuredOnly, setFeaturedOnly] = useState(false);
   const [page, setPage] = useState<IndexPage | null>(null);
-  const [offset, setOffset] = useState(0);
+  const [pageNum, setPageNum] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<GeodeMod | null>(null);
   const [installedIds, setInstalledIds] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
 
-  const load = useCallback(async (q: string, featured: boolean, off: number) => {
+  const load = useCallback(async (q: string, featured: boolean, pg: number) => {
     setLoading(true);
     setError(null);
     try {
-      setPage(await api.listIndexMods(q || undefined, featured, 40, off));
+      setPage(await api.listIndexMods(q || undefined, featured, pg));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -30,8 +33,8 @@ export function GeodePage() {
   }, []);
 
   useEffect(() => {
-    load(query, featuredOnly, offset);
-  }, [query, featuredOnly, offset, load]);
+    load(query, featuredOnly, pageNum);
+  }, [query, featuredOnly, pageNum, load]);
 
   useEffect(() => {
     api
@@ -76,7 +79,7 @@ export function GeodePage() {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setOffset(0);
+              setPageNum(1);
             }}
             placeholder="Search mods…"
             className="w-full rounded-lg border border-border bg-panel2 py-2 pl-9 pr-3 text-sm outline-none focus:border-accent"
@@ -86,7 +89,7 @@ export function GeodePage() {
           variant={featuredOnly ? "primary" : "outline"}
           onClick={() => {
             setFeaturedOnly(!featuredOnly);
-            setOffset(0);
+            setPageNum(1);
           }}
         >
           <Star className="h-4 w-4" /> Featured
@@ -142,15 +145,24 @@ export function GeodePage() {
         </div>
       )}
 
-      {page && (offset > 0 || page.mods.length === 40) && (
+      {page &&
+        (pageNum > 1 ||
+          (page.total != null
+            ? pageNum * PAGE_SIZE < page.total
+            : page.mods.length === PAGE_SIZE)) && (
         <div className="mt-4 flex justify-center gap-2">
-          <Button variant="outline" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 40))}>
+          <Button variant="outline" disabled={pageNum === 1} onClick={() => setPageNum((p) => p - 1)}>
             Previous
           </Button>
+          <span className="self-center text-xs text-muted">Page {pageNum}</span>
           <Button
             variant="outline"
-            disabled={page.mods.length < 40}
-            onClick={() => setOffset(offset + 40)}
+            disabled={
+              page.total != null
+                ? pageNum * PAGE_SIZE >= page.total
+                : page.mods.length < PAGE_SIZE
+            }
+            onClick={() => setPageNum((p) => p + 1)}
           >
             Next
           </Button>
