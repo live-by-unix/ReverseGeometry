@@ -56,3 +56,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shortcut to the mod index.
 - Auto-installed dependencies are marked enabled in the loader state so
   dependents actually load.
+
+## [1.0.4] - 2026-12-19
+
+### Fixed
+- Status/update checks now query the Geode index concurrently instead of
+  sequentially, removing multi-second stalls on the Home and Mods pages.
+- Mod install temp filenames are unique per mod; mod ids are sanitized
+  before use in filesystem paths.
