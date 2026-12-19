@@ -94,16 +94,14 @@ async fn post_form_bytes(url: &str, params: &[(String, Vec<u8>)]) -> AppResult<S
 
 /// Resolve the account server (robtopgames.org) via getAccountURL.php.
 async fn account_server() -> AppResult<String> {
-    let text = post_form(
-        &format!("{BOOMLINGS_BASE}/database/getAccountURL.php"),
-        &[],
-    )
-    .await?;
+    let text = post_form(&format!("{BOOMLINGS_BASE}/database/getAccountURL.php"), &[]).await?;
     let url = text.trim().trim_matches('"').to_string();
     if url.starts_with("https://") {
         Ok(url.trim_end_matches('/').to_string())
     } else {
-        Err(AppError::msg(format!("unexpected account URL response: {url}")))
+        Err(AppError::msg(format!(
+            "unexpected account URL response: {url}"
+        )))
     }
 }
 
@@ -134,7 +132,7 @@ pub async fn login(username: &str, password: &str) -> AppResult<(i64, i64)> {
     )
     .await?;
     let body = text.trim();
-    if let Ok((acc, player)) = body.split_once(',') {
+    if let Some((acc, player)) = body.split_once(',') {
         if let (Ok(a), Ok(p)) = (acc.trim().parse::<i64>(), player.trim().parse::<i64>()) {
             return Ok((a, p));
         }
@@ -158,7 +156,11 @@ fn gzip(data: &[u8]) -> AppResult<Vec<u8>> {
 /// Download the account save. Returns (game_manager_bytes, local_levels_bytes).
 /// GD stores CCGameManager.dat + CCLocalLevels.dat on the server as gzip;
 /// the sync response carries them base64-ish separated by ';'.
-pub async fn download_save(account_id: i64, player_id: i64, password: &str) -> AppResult<(Vec<u8>, Vec<u8>, String)> {
+pub async fn download_save(
+    account_id: i64,
+    player_id: i64,
+    password: &str,
+) -> AppResult<(Vec<u8>, Vec<u8>, String)> {
     let server = account_server().await?;
     let text = post_form(
         &format!("{server}/database/accounts/syncGJAccountNew.php"),

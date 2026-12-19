@@ -68,16 +68,15 @@ pub fn list_tools(steam_root: &Path, selected_name: Option<&str>) -> Vec<ProtonT
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let source = if name.to_lowercase().contains("proton") {
-                    if name.to_lowercase().contains("experimental") {
+                let lower = name.to_lowercase();
+                let source = if lower.contains("ge-proton") || lower.contains("glorious") {
+                    "ge-proton"
+                } else if lower.contains("proton") {
+                    if lower.contains("experimental") {
                         "valve-experimental"
                     } else {
                         "valve"
                     }
-                } else if name.to_lowercase().contains("ge-proton")
-                    || name.to_lowercase().contains("glorious")
-                {
-                    "ge-proton"
                 } else {
                     "other"
                 };
@@ -128,12 +127,13 @@ pub fn selected_tool(steam_root: &Path) -> Option<String> {
     let cfg = crate::steam::find_localconfig(steam_root)?;
     let text = std::fs::read_to_string(cfg).ok()?;
     let v = vdf::parse(&text).ok()?;
-    // Path: Software/Valve/Steam/apps/<appid>/CompatToolMapping/0/name
-    let apps = v.get("UserLocalConfig")
-        .or_else(|| v.get("Software"))
+    // Path: UserLocalConfig/Software/Valve/Steam/apps/<appid>/CompatToolMapping/0/name
+    let cfg = v.get("UserLocalConfig").unwrap_or(&v);
+    let apps = cfg
+        .get("Software")
         .and_then(|u| u.get("Valve"))
         .and_then(|v| v.get("Steam"))
-        .and_then(|s| s.get("apps"))?;
+        .and_then(|s| s.get("apps").or_else(|| s.get("Apps")))?;
     let app = apps.get(&GD_APP_ID.to_string())?;
     let mapping = app.get("CompatToolMapping")?;
     mapping

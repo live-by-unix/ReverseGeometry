@@ -18,7 +18,11 @@ pub struct CompatReport {
 
 /// Compare a required GD version spec against the installed version.
 /// Specs look like "2.2091", "*", or platform-keyed objects handled by caller.
-pub fn gd_version_matches(required: &serde_json::Value, platform_key: &str, installed: Option<&str>) -> bool {
+pub fn gd_version_matches(
+    required: &serde_json::Value,
+    platform_key: &str,
+    installed: Option<&str>,
+) -> bool {
     match required {
         serde_json::Value::String(s) => {
             if s == "*" || s.is_empty() {
@@ -104,9 +108,11 @@ pub fn check_compat(
     gd_version: Option<&str>,
     geode_version: Option<&str>,
 ) -> CompatReport {
-    let gd_req = version.gd.get(platform_key()).cloned().or_else(|| {
-        version.gd.get("*").cloned()
-    });
+    let gd_req = version
+        .gd
+        .get(platform_key())
+        .cloned()
+        .or_else(|| version.gd.get("*").cloned());
     let gd_req_str = gd_req
         .as_ref()
         .and_then(|v| v.as_str().map(String::from))
@@ -265,7 +271,11 @@ pub fn version_newer(a: &str, b: &str) -> bool {
         v.trim()
             .trim_start_matches('v')
             .split('.')
-            .filter_map(|p| p.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok())
+            .filter_map(|p| {
+                p.trim_start_matches(|c: char| !c.is_ascii_digit())
+                    .parse()
+                    .ok()
+            })
             .collect()
     }
     parts(a) > parts(b)
@@ -296,7 +306,11 @@ mod tests {
         assert!(gd_version_matches(&req, "win", Some("2.2097")));
         assert!(!gd_version_matches(&req, "win", Some("2.2081")));
         assert!(!gd_version_matches(&req, "win", None));
-        assert!(gd_version_matches(&serde_json::json!("*"), "win", Some("2.1")));
+        assert!(gd_version_matches(
+            &serde_json::json!("*"),
+            "win",
+            Some("2.1")
+        ));
         let obj = serde_json::json!({"win": "2.2091", "mac": "2.2000"});
         assert!(gd_version_matches(&obj, "win", Some("2.2091")));
         assert!(!gd_version_matches(&obj, "win", Some("2.1999")));

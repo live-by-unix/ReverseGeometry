@@ -114,11 +114,14 @@ pub async fn list_mods(
             url.push_str(&format!("&query={}", urlencoding(q)));
         }
     }
-    let resp: ApiResponse<serde_json::Value> = http_client()?.get(&url).send().await?.json().await?;
+    let resp: ApiResponse<serde_json::Value> =
+        http_client()?.get(&url).send().await?.json().await?;
     if !resp.error.is_empty() {
         return Err(AppError::msg(format!("Geode index error: {}", resp.error)));
     }
-    let payload = resp.payload.ok_or_else(|| AppError::msg("empty index response"))?;
+    let payload = resp
+        .payload
+        .ok_or_else(|| AppError::msg("empty index response"))?;
     let data = payload
         .get("data")
         .and_then(|d| d.as_array())
@@ -141,7 +144,8 @@ pub async fn get_mod(id: &str) -> AppResult<GeodeMod> {
     if !resp.error.is_empty() {
         return Err(AppError::msg(format!("Geode index error: {}", resp.error)));
     }
-    resp.payload.ok_or_else(|| AppError::NotFound(format!("mod {id}")))
+    resp.payload
+        .ok_or_else(|| AppError::NotFound(format!("mod {id}")))
 }
 
 fn urlencoding(s: &str) -> String {
@@ -159,10 +163,7 @@ fn urlencoding(s: &str) -> String {
 /// Download a mod version to `dest` (.geode file), verifying hash when the
 /// index provides one.
 pub async fn download_mod(version: &ModVersion, dest: &Path) -> AppResult<PathBuf> {
-    let resp = http_client()?
-        .get(&version.download_link)
-        .send()
-        .await?;
+    let resp = http_client()?.get(&version.download_link).send().await?;
     if !resp.status().is_success() {
         return Err(AppError::msg(format!(
             "download failed: HTTP {}",
@@ -237,7 +238,11 @@ pub fn list_installed_mods(game_dir: &Path) -> AppResult<Vec<InstalledMod>> {
         out.push(InstalledMod {
             id: get("id")
                 .and_then(|v| v.as_str().map(String::from))
-                .unwrap_or_else(|| name.trim_end_matches(".geode").trim_end_matches(".disabled").to_string()),
+                .unwrap_or_else(|| {
+                    name.trim_end_matches(".geode")
+                        .trim_end_matches(".disabled")
+                        .to_string()
+                }),
             name: get("name")
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| name.clone()),
@@ -257,7 +262,7 @@ pub fn list_installed_mods(game_dir: &Path) -> AppResult<Vec<InstalledMod>> {
             modified_at,
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 

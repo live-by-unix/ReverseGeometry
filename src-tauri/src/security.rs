@@ -82,10 +82,10 @@ pub fn clear_password() -> AppResult<()> {
 }
 
 pub fn status() -> CredentialStatus {
-    let available = keyring_entry()
-        .and_then(|e| e.get_password())
-        .is_ok()
-        || fallback_path().map(|p| p.parent().map(|d| d.exists()).unwrap_or(false)).unwrap_or(false);
+    let available = keyring_entry().and_then(|e| e.get_password()).is_ok()
+        || fallback_path()
+            .map(|p| p.parent().map(|d| d.exists()).unwrap_or(false))
+            .unwrap_or(false);
     CredentialStatus {
         backend: if cfg!(target_os = "windows") {
             "windows-credential-manager".into()

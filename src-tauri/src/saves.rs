@@ -3,6 +3,7 @@
 use crate::error::{AppError, AppResult};
 use crate::util::{self, safe_join};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -46,8 +47,14 @@ pub fn validate_rel_path(rel: &str) -> AppResult<()> {
     if p.is_absolute()
         || rel.contains('\\')
         || rel.contains('\0')
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
     {
         return Err(AppError::InvalidInput(format!("unsafe backup path: {rel}")));
     }
@@ -66,8 +73,8 @@ pub fn create_backup(
     }
     let mut entries = Vec::with_capacity(files.len());
     let mut zip = zip::ZipWriter::new(std::fs::File::create(dest)?);
-    let opts = zip::write::FileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let opts =
+        zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     for (abs, rel) in files {
         validate_rel_path(rel)?;
@@ -110,9 +117,9 @@ pub fn create_backup(
 pub fn read_manifest(backup: &Path) -> AppResult<BackupManifest> {
     let f = std::fs::File::open(backup)?;
     let mut zip = zip::ZipArchive::new(f)?;
-    let mut file = zip
-        .by_name("manifest.json")
-        .map_err(|_| AppError::InvalidInput("not an .rgbackup archive (missing manifest.json)".into()))?;
+    let mut file = zip.by_name("manifest.json").map_err(|_| {
+        AppError::InvalidInput("not an .rgbackup archive (missing manifest.json)".into())
+    })?;
     let mut s = String::new();
     file.read_to_string(&mut s)?;
     let m: BackupManifest = serde_json::from_str(&s)?;
@@ -123,12 +130,16 @@ pub fn read_manifest(backup: &Path) -> AppResult<BackupManifest> {
         )));
     }
     if m.files.len() > MAX_FILES {
-        return Err(AppError::InvalidInput("backup contains too many files".into()));
+        return Err(AppError::InvalidInput(
+            "backup contains too many files".into(),
+        ));
     }
     for e in &m.files {
         validate_rel_path(&e.path)?;
         if e.size > MAX_FILE_BYTES {
-            return Err(AppError::InvalidInput("backup file exceeds size limit".into()));
+            return Err(AppError::InvalidInput(
+                "backup file exceeds size limit".into(),
+            ));
         }
     }
     Ok(m)
@@ -142,9 +153,9 @@ pub fn verify_backup(backup: &Path) -> AppResult<BackupManifest> {
     let mut total = 0u64;
     for entry in &manifest.files {
         let name = format!("files/{}", entry.path);
-        let mut file = zip.by_name(&name).map_err(|_| {
-            AppError::InvalidInput(format!("backup missing file: {}", entry.path))
-        })?;
+        let mut file = zip
+            .by_name(&name)
+            .map_err(|_| AppError::InvalidInput(format!("backup missing file: {}", entry.path)))?;
         let mut buf = Vec::with_capacity(entry.size.min(8 * 1024 * 1024) as usize);
         let mut hasher = sha2::Sha256::new();
         let mut tmp = [0u8; 65536];

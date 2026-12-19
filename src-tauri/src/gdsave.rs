@@ -62,7 +62,8 @@ pub fn decrypt_save_bytes(data: &[u8]) -> AppResult<String> {
     let mut out = Vec::new();
     std::io::Read::read_to_end(&mut dec, &mut out)
         .map_err(|e| AppError::msg(format!("savefile is not a valid gzip stream: {e}")))?;
-    String::from_utf8(out).map_err(|_| AppError::msg("savefile XML is not valid UTF-8".into()))
+    // GD level names can contain arbitrary bytes; decode lossily.
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn b64url_decode(s: &str) -> AppResult<Vec<u8>> {
@@ -146,7 +147,12 @@ fn parse_kv_pairs(fragment: &str) -> HashMap<String, String> {
         let key = &rest[kpos + 3..kend];
         let after = &rest[kend + 4..];
         let mut consumed = false;
-        for (open, close) in [("<s>", "</s>"), ("<i>", "</i>"), ("<f>", "</f>"), ("<b>", "</b>")] {
+        for (open, close) in [
+            ("<s>", "</s>"),
+            ("<i>", "</i>"),
+            ("<f>", "</f>"),
+            ("<b>", "</b>"),
+        ] {
             if let Some(inner) = after.strip_prefix(open) {
                 if let Some(e) = inner.find(close) {
                     map.insert(key.to_string(), inner[..e].to_string());
@@ -175,11 +181,9 @@ pub fn parse_game_manager(path: &Path) -> AppResult<GameSaveInfo> {
 
     let profile = PlayerProfile {
         player_name: extract_scalar(&xml, "playerName").map(String::from),
-        player_user_id: extract_scalar(&xml, "playerUserID")
-            .and_then(|s| s.parse::<i64>().ok()),
+        player_user_id: extract_scalar(&xml, "playerUserID").and_then(|s| s.parse::<i64>().ok()),
         player_udid: extract_scalar(&xml, "playerUDID").map(String::from),
-        account_id: extract_scalar(&xml, "accountID")
-            .and_then(|s| s.parse::<i64>().ok()),
+        account_id: extract_scalar(&xml, "accountID").and_then(|s| s.parse::<i64>().ok()),
     };
 
     let mut achievements = Vec::new();
@@ -259,7 +263,11 @@ mod tests {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut out = String::new();
         for chunk in data.chunks(3) {
-            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
             let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
             out.push(T[((n >> 18) & 63) as usize] as char);
             out.push(T[((n >> 12) & 63) as usize] as char);

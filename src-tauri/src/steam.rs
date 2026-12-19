@@ -58,7 +58,11 @@ fn candidate_steam_roots() -> Vec<PathBuf> {
         if let Some(home) = &home {
             roots.push(home.join(".steam/steam"));
             roots.push(home.join(".local/share/Steam"));
-            roots.push(home.join(".var/app/com.valvesoftware.Steam/.var/app/com.valvesoftware.Steam/steam"));
+            roots.push(
+                home.join(
+                    ".var/app/com.valvesoftware.Steam/.var/app/com.valvesoftware.Steam/steam",
+                ),
+            );
             if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
                 roots.push(PathBuf::from(xdg).join("Steam"));
             }
@@ -108,10 +112,7 @@ pub fn detect_steam() -> Option<SteamInstall> {
             || root.join("ubuntu12_32/steam").exists()
             || root.join("steam").exists();
         if marker {
-            let client_type = if root
-                .components()
-                .any(|c| c.as_os_str() == ".var")
-            {
+            let client_type = if root.components().any(|c| c.as_os_str() == ".var") {
                 "flatpak"
             } else {
                 "native"
@@ -196,10 +197,7 @@ pub fn read_appmanifest(steamapps: &Path, app_id: u32) -> Option<GameInstall> {
     let game_dir = steamapps.join("common").join(&installdir);
     Some(GameInstall {
         app_id,
-        name: v
-            .get_str("name")
-            .unwrap_or("Unknown")
-            .to_string(),
+        name: v.get_str("name").unwrap_or("Unknown").to_string(),
         installdir,
         game_dir,
         library_path: steamapps.parent().unwrap_or(steamapps).to_path_buf(),
@@ -210,12 +208,8 @@ pub fn read_appmanifest(steamapps: &Path, app_id: u32) -> Option<GameInstall> {
             .and_then(|deps| deps.first())
             .and_then(|(_, d)| d.get_str("manifest"))
             .map(String::from),
-        size_on_disk: v
-            .get_str("SizeOnDisk")
-            .and_then(|s| s.parse::<u64>().ok()),
-        last_updated: v
-            .get_str("LastUpdated")
-            .and_then(|s| s.parse::<i64>().ok()),
+        size_on_disk: v.get_str("SizeOnDisk").and_then(|s| s.parse::<u64>().ok()),
+        last_updated: v.get_str("LastUpdated").and_then(|s| s.parse::<i64>().ok()),
     })
 }
 
@@ -233,11 +227,13 @@ pub fn find_geometry_dash(steam_root: &Path) -> AppResult<Option<GameInstall>> {
 
 /// Locate a running process by exe path suffix or name.
 pub fn game_running(game_dir: &Path) -> bool {
-    use sysinfo::{ProcessExt, System, SystemExt};
+    use sysinfo::System;
     let mut sys = System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-    let target = game_dir.canonicalize().unwrap_or_else(|_| game_dir.to_path_buf());
-    for (_, proc) in sys.processes() {
+    let target = game_dir
+        .canonicalize()
+        .unwrap_or_else(|_| game_dir.to_path_buf());
+    for proc in sys.processes().values() {
         let name = proc.name().to_string_lossy().to_lowercase();
         let exe = proc
             .exe()
@@ -258,7 +254,7 @@ pub fn game_running(game_dir: &Path) -> bool {
 }
 
 pub fn steam_running() -> bool {
-    use sysinfo::{ProcessExt, System, SystemExt};
+    use sysinfo::System;
     let mut sys = System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     sys.processes().values().any(|p| {
@@ -312,7 +308,9 @@ pub fn find_localconfig(steam_root: &Path) -> Option<PathBuf> {
             if let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) {
                 v.push(home.join(".steam/steam"));
                 v.push(home.join(".local/share/Steam"));
-                v.push(home.join(".var/app/com.valvesoftware.Steam/.var/app/com.valvesoftware.Steam/steam"));
+                v.push(home.join(
+                    ".var/app/com.valvesoftware.Steam/.var/app/com.valvesoftware.Steam/steam",
+                ));
             }
             v
         }
@@ -339,7 +337,12 @@ pub fn userdata_dirs(steam_root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(steam_root.join("userdata")) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .chars()
+                .all(|c| c.is_ascii_digit())
+            {
                 out.push(entry.path());
             }
         }

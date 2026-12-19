@@ -16,12 +16,18 @@ async fn database_migrations_and_settings() {
     // Settings round-trip.
     assert!(db::get_setting(&pool, "k").await.unwrap().is_none());
     db::set_setting(&pool, "k", "v").await.unwrap();
-    assert_eq!(db::get_setting(&pool, "k").await.unwrap().as_deref(), Some("v"));
+    assert_eq!(
+        db::get_setting(&pool, "k").await.unwrap().as_deref(),
+        Some("v")
+    );
 
     // Re-open: migrations are idempotent.
     drop(pool);
     let pool2 = db::init_pool(&db_path).await.unwrap();
-    assert_eq!(db::get_setting(&pool2, "k").await.unwrap().as_deref(), Some("v"));
+    assert_eq!(
+        db::get_setting(&pool2, "k").await.unwrap().as_deref(),
+        Some("v")
+    );
 }
 
 #[test]
@@ -36,8 +42,14 @@ fn backup_create_verify_restore() {
 
     let backup = dir.path().join("test.rgbackup");
     let pairs = vec![
-        (save_dir.join("CCGameManager.dat"), "CCGameManager.dat".to_string()),
-        (save_dir.join("CCLocalLevels.dat"), "CCLocalLevels.dat".to_string()),
+        (
+            save_dir.join("CCGameManager.dat"),
+            "CCGameManager.dat".to_string(),
+        ),
+        (
+            save_dir.join("CCLocalLevels.dat"),
+            "CCLocalLevels.dat".to_string(),
+        ),
     ];
     let manifest = saves::create_backup(&backup, &pairs, Some("2.2091")).unwrap();
     assert_eq!(manifest.files.len(), 2);
@@ -83,12 +95,7 @@ fn import_backup_validates() {
     std::fs::create_dir_all(&save_dir).unwrap();
     std::fs::write(save_dir.join("a.dat"), b"data").unwrap();
     let src = dir.path().join("src.rgbackup");
-    saves::create_backup(
-        &src,
-        &[(save_dir.join("a.dat"), "a.dat".to_string())],
-        None,
-    )
-    .unwrap();
+    saves::create_backup(&src, &[(save_dir.join("a.dat"), "a.dat".to_string())], None).unwrap();
     let dest_dir = dir.path().join("imports");
     let (dest, manifest) = saves::import_backup(&src, &dest_dir).unwrap();
     assert!(dest.exists());
@@ -134,7 +141,8 @@ fn atomic_write_roundtrip() {
 fn gd_save_decrypt_known_plaintext() {
     // Reproduce GD's encoding for a tiny XML doc and ensure the parser
     // reads profile fields.
-    let xml = r#"<plist><dict><k>playerName</k><s>Alice</s><k>playerUserID</k><i>42</i></dict></plist>"#;
+    let xml =
+        r#"<plist><dict><k>playerName</k><s>Alice</s><k>playerUserID</k><i>42</i></dict></plist>"#;
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(xml.as_bytes()).unwrap();
     let gz = enc.finish().unwrap();
@@ -142,11 +150,21 @@ fn gd_save_decrypt_known_plaintext() {
         const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let mut s = String::new();
         for c in gz.chunks(3) {
-            let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | *c.get(2).unwrap_or(&0) as u32;
+            let n = ((c[0] as u32) << 16)
+                | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+                | *c.get(2).unwrap_or(&0) as u32;
             s.push(T[((n >> 18) & 63) as usize] as char);
             s.push(T[((n >> 12) & 63) as usize] as char);
-            s.push(if c.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-            s.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+            s.push(if c.len() > 1 {
+                T[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            s.push(if c.len() > 2 {
+                T[(n & 63) as usize] as char
+            } else {
+                '='
+            });
         }
         s
     };

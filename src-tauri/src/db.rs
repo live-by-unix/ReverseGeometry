@@ -3,9 +3,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::str::FromStr;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE IF NOT EXISTS installations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     steam_root TEXT NOT NULL,
@@ -100,7 +101,12 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"#];
+"#,
+    // v2: store Boomlings player id alongside account id
+    r#"
+ALTER TABLE accounts ADD COLUMN player_id TEXT;
+"#,
+];
 
 pub async fn init_pool(db_path: &std::path::Path) -> AppResult<SqlitePool> {
     if let Some(parent) = db_path.parent() {
@@ -124,23 +130,23 @@ pub async fn init_pool(db_path: &std::path::Path) -> AppResult<SqlitePool> {
         sqlx::query_as("SELECT value FROM schema_meta WHERE key = 'version'")
             .fetch_optional(&pool)
             .await?;
-    let current_version: i64 = current
-        .and_then(|(v,)| v.parse().ok())
-        .unwrap_or(0);
+    let current_version: i64 = current.and_then(|(v,)| v.parse().ok()).unwrap_or(0);
 
     for (i, migration) in MIGRATIONS.iter().enumerate() {
         let version = (i + 1) as i64;
         if version > current_version {
             let mut tx = pool.begin().await?;
-            for stmt in migration.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            for stmt in migration
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 sqlx::query(stmt).execute(&mut *tx).await?;
             }
-            sqlx::query(
-                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)",
-            )
-            .bind(version.to_string())
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)")
+                .bind(version.to_string())
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             tracing::info!("applied database migration {version}");
         }
@@ -149,22 +155,19 @@ pub async fn init_pool(db_path: &std::path::Path) -> AppResult<SqlitePool> {
 }
 
 pub async fn get_setting(pool: &SqlitePool, key: &str) -> AppResult<Option<String>> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT value FROM app_settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.map(|r| r.0))
 }
 
 pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> AppResult<()> {
-    sqlx::query(
-        "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pool)
-    .await?;
+    sqlx::query("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)")
+        .bind(key)
+        .bind(value)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -188,14 +191,11 @@ pub async fn log_operation(
     Ok(())
 }
 
-pub async fn query_rows(
-    pool: &SqlitePool,
-    sql: &str,
-) -> AppResult<Vec<sqlx::sqlite::SqliteRow>> {
+pub async fn query_rows(pool: &SqlitePool, sql: &str) -> AppResult<Vec<sqlx::sqlite::SqliteRow>> {
     Ok(sqlx::query(sql).fetch_all(pool).await?)
 }
 
 #[allow(dead_code)]
-pub fn row_string(row: &Row<'_, sqlx::sqlite::SqliteRow>, idx: usize) -> Option<String> {
+pub fn row_string(row: &sqlx::sqlite::SqliteRow, idx: usize) -> Option<String> {
     row.try_get::<Option<String>, _>(idx).ok().flatten()
 }

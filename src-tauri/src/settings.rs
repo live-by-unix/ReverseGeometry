@@ -7,10 +7,10 @@ use sqlx::SqlitePool;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     // appearance
-    pub theme: String,          // "dark" | "light" | "system"
-    pub accent: String,         // hex color
+    pub theme: String,  // "dark" | "light" | "system"
+    pub accent: String, // hex color
     pub sidebar_compact: bool,
-    pub density: String,        // "comfortable" | "compact"
+    pub density: String, // "comfortable" | "compact"
     pub animations: bool,
     pub reduced_motion: bool,
     pub startup_page: String,

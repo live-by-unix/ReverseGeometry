@@ -87,7 +87,10 @@ pub fn detect_geode_version(game_dir: &std::path::Path) -> Option<String> {
                     if cur.matches('.').count() == 2 && cur.len() <= 10 {
                         let parts: Vec<&str> = cur.split('.').collect();
                         if parts.iter().all(|p| !p.is_empty() && p.len() <= 4)
-                            && parts[0].parse::<u32>().map(|n| n >= 4 && n <= 9).unwrap_or(false)
+                            && parts[0]
+                                .parse::<u32>()
+                                .map(|n| (4..=9).contains(&n))
+                                .unwrap_or(false)
                         {
                             return Some(cur.trim_end_matches('.').to_string());
                         }
@@ -119,12 +122,10 @@ pub fn save_dir_candidates(steam_root: &std::path::Path, game: &GameInstall) -> 
     #[cfg(target_os = "linux")]
     {
         // Proton prefix first.
-        for lib in crate::steam::library_folders(steam_root)
-            .unwrap_or_default()
-        {
+        for lib in crate::steam::library_folders(steam_root).unwrap_or_default() {
             dirs.push(
                 lib.path
-                    .join("compatdata")
+                    .join("steamapps/compatdata")
                     .join(game.app_id.to_string())
                     .join("pfx/drive_c/users/steamuser/AppData/Local/GeometryDash"),
             );

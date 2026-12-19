@@ -4,8 +4,8 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod game;
-pub mod geode;
 pub mod gdsave;
+pub mod geode;
 pub mod mods;
 pub mod proton;
 pub mod saves;
@@ -23,8 +23,7 @@ use tauri::Manager;
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -104,14 +103,13 @@ async fn maybe_auto_backup(pool: &sqlx::SqlitePool) -> crate::error::AppResult<(
         return Ok(());
     }
     let interval = s.auto_backup_interval_hours.max(1) as i64 * 3600;
-    let last: Option<(i64,)> = sqlx::query_as(
-        "SELECT MAX(created_at) FROM backups WHERE kind = 'auto'",
-    )
-    .fetch_one(pool)
-    .await?;
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(created_at) FROM backups WHERE kind = 'auto'")
+            .fetch_one(pool)
+            .await?;
     let now = util::now_unix();
     let due = last
-        .and_then(|(t,)| if t == 0 { None } else { Some(t) })
+        .and_then(|t| if t == 0 { None } else { Some(t) })
         .map(|t| now - t >= interval)
         .unwrap_or(true);
     if !due {
@@ -137,7 +135,10 @@ async fn maybe_auto_backup(pool: &sqlx::SqlitePool) -> crate::error::AppResult<(
         .map(|p| {
             (
                 p.clone(),
-                p.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
             )
         })
         .collect();
@@ -166,11 +167,10 @@ async fn maybe_auto_backup(pool: &sqlx::SqlitePool) -> crate::error::AppResult<(
     }
     // Prune old auto backups beyond keep count.
     let keep = s.backup_count_keep.max(1) as i64;
-    let stale: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, path FROM backups WHERE kind = 'auto' ORDER BY created_at DESC",
-    )
-    .fetch_all(pool)
-    .await?;
+    let stale: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, path FROM backups WHERE kind = 'auto' ORDER BY created_at DESC")
+            .fetch_all(pool)
+            .await?;
     for (bid, path) in stale.into_iter().skip(keep as usize) {
         let _ = std::fs::remove_file(&path);
         sqlx::query("DELETE FROM backup_files WHERE backup_id = ?")
@@ -209,6 +209,5 @@ async fn commands_steam(state: &AppState) -> crate::error::AppResult<steam::Stea
             });
         }
     }
-    steam::detect_steam()
-        .ok_or_else(|| crate::error::AppError::msg("Steam installation not found"))
+    steam::detect_steam().ok_or_else(|| crate::error::AppError::msg("Steam installation not found"))
 }

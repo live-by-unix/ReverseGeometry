@@ -1,8 +1,10 @@
 //! Tauri commands exposed to the frontend.
 
 use crate::error::{AppError, AppResult};
-use crate::{boomlings, db, game, geode, gdsave, mods, proton, saves, security, settings, steam, util};
-use serde::{Deserialize, Serialize};
+use crate::{
+    boomlings, db, game, gdsave, geode, mods, proton, saves, security, settings, steam, util,
+};
+use serde::Serialize;
 use sqlx::{Row, SqlitePool};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,12 +14,12 @@ pub struct AppState {
     pub pool: SqlitePool,
 }
 
-async fn get_settings(state: &AppState) -> AppResult<settings::Settings> {
+async fn load_settings(state: &AppState) -> AppResult<settings::Settings> {
     settings::load(&state.pool).await
 }
 
 async fn resolve_steam(state: &AppState) -> AppResult<steam::SteamInstall> {
-    let s = get_settings(state).await?;
+    let s = load_settings(state).await?;
     if let Some(p) = &s.steam_path_override {
         let root = PathBuf::from(p);
         if root.is_dir() {
@@ -27,21 +29,24 @@ async fn resolve_steam(state: &AppState) -> AppResult<steam::SteamInstall> {
             });
         }
     }
-    steam::detect_steam()
-        .ok_or_else(|| AppError::msg("Steam installation not found"))
+    steam::detect_steam().ok_or_else(|| AppError::msg("Steam installation not found"))
 }
 
 async fn resolve_game(state: &AppState) -> AppResult<game::GameInfo> {
     let steam = resolve_steam(state).await?;
-    let s = get_settings(state).await?;
+    let s = load_settings(state).await?;
     if let Some(p) = &s.game_path_override {
         let dir = PathBuf::from(p);
         if dir.is_dir() {
             let fake = steam::GameInstall {
                 app_id: steam::GD_APP_ID,
                 name: "Geometry Dash".into(),
-                installdir: dir.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                game_dir: dir,
+                installdir: dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                game_dir: dir.clone(),
                 library_path: dir.parent().unwrap_or(&dir).to_path_buf(),
                 build_id: None,
                 manifest_id: None,
@@ -114,7 +119,9 @@ pub async fn get_game_info(state: State<'_, Arc<AppState>>) -> AppResult<game::G
 }
 
 #[tauri::command]
-pub async fn get_libraries(state: State<'_, Arc<AppState>>) -> AppResult<Vec<steam::LibraryFolder>> {
+pub async fn get_libraries(
+    state: State<'_, Arc<AppState>>,
+) -> AppResult<Vec<steam::LibraryFolder>> {
     let steam = resolve_steam(&state).await?;
     steam::library_folders(&steam.root)
 }
@@ -314,7 +321,10 @@ pub async fn create_backup(
         .map(|p| {
             (
                 p.clone(),
-                p.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
             )
         })
         .collect();
@@ -329,10 +339,12 @@ pub async fn create_backup(
     let manifest = saves::create_backup(&dest, &pairs, info.gd_version.as_deref())?;
 
     let total: u64 = manifest.files.iter().map(|f| f.size).sum();
+    let display_name =
+        name.unwrap_or_else(|| format!("Backup {}", util::format_rfc3339(manifest.created_at)));
     let res = sqlx::query(
         "INSERT INTO backups (name, path, kind, game_version, file_count, total_bytes, created_at) VALUES (?, ?, 'manual', ?, ?, ?, ?)",
     )
-    .bind(name.unwrap_or_else(|| format!("Backup {}", util::format_rfc3339(manifest.created_at))))
+    .bind(display_name.as_str())
     .bind(dest.display().to_string())
     .bind(&info.gd_version)
     .bind(manifest.files.len() as i64)
@@ -350,10 +362,17 @@ pub async fn create_backup(
             .execute(&state.pool)
             .await?;
     }
-    db::log_operation(&state.pool, "create_backup", Some(&dest.display().to_string()), "ok", None).await?;
+    db::log_operation(
+        &state.pool,
+        "create_backup",
+        Some(&dest.display().to_string()),
+        "ok",
+        None,
+    )
+    .await?;
     Ok(saves::BackupInfo {
         id,
-        name: name.unwrap_or_else(|| format!("Backup {}", util::format_rfc3339(manifest.created_at))),
+        name: display_name,
         path: dest,
         kind: "manual".into(),
         game_version: info.gd_version,
@@ -390,11 +409,10 @@ pub async fn verify_backup_cmd(
     state: State<'_, Arc<AppState>>,
     id: i64,
 ) -> AppResult<saves::BackupManifest> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT path FROM backups WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT path FROM backups WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
     let (path,) = row.ok_or_else(|| AppError::NotFound("backup".into()))?;
     saves::verify_backup(&PathBuf::from(path))
 }
@@ -414,11 +432,10 @@ pub async fn restore_backup(
     if info.running {
         return Err(AppError::GameRunning);
     }
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT path FROM backups WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT path FROM backups WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
     let (path,) = row.ok_or_else(|| AppError::NotFound("backup".into()))?;
     let backup_path = PathBuf::from(path);
     let manifest = saves::verify_backup(&backup_path)?;
@@ -435,7 +452,15 @@ pub async fn restore_backup(
     if !files.is_empty() {
         let pairs: Vec<(PathBuf, String)> = files
             .iter()
-            .map(|p| (p.clone(), p.file_name().unwrap_or_default().to_string_lossy().to_string()))
+            .map(|p| {
+                (
+                    p.clone(),
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                )
+            })
             .collect();
         let backups_dir = util::backups_dir()?;
         tokio::fs::create_dir_all(&backups_dir).await?;
@@ -467,11 +492,10 @@ pub async fn delete_backup(
             "delete requires explicit confirmation".into(),
         ));
     }
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT path FROM backups WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT path FROM backups WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
     let (path,) = row.ok_or_else(|| AppError::NotFound("backup".into()))?;
     saves::delete_backup_file(&PathBuf::from(&path))?;
     sqlx::query("DELETE FROM backup_files WHERE backup_id = ?")
@@ -486,10 +510,7 @@ pub async fn delete_backup(
 }
 
 #[tauri::command]
-pub async fn import_backup(
-    state: State<'_, Arc<AppState>>,
-    path: String,
-) -> AppResult<BackupRow> {
+pub async fn import_backup(state: State<'_, Arc<AppState>>, path: String) -> AppResult<BackupRow> {
     let src = PathBuf::from(&path);
     if !src.is_file() {
         return Err(AppError::NotFound(format!("file {path}")));
@@ -536,11 +557,10 @@ pub async fn export_backup(
     id: i64,
     dest_path: String,
 ) -> AppResult<String> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT path FROM backups WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let row: Option<(String,)> = sqlx::query_as("SELECT path FROM backups WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
     let (path,) = row.ok_or_else(|| AppError::NotFound("backup".into()))?;
     let src = PathBuf::from(path);
     saves::verify_backup(&src)?;
@@ -622,10 +642,11 @@ pub async fn boomlings_login(
         .execute(&state.pool)
         .await?;
     sqlx::query(
-        "INSERT INTO accounts (provider, username, account_id, secret_ref, created_at, last_login) VALUES ('boomlings', ?, ?, 'keyring', ?, ?)",
+        "INSERT INTO accounts (provider, username, account_id, player_id, secret_ref, created_at, last_login) VALUES ('boomlings', ?, ?, ?, 'keyring', ?, ?)",
     )
     .bind(&username)
     .bind(account_id.to_string())
+    .bind(player_id)
     .bind(util::now_unix())
     .bind(util::now_unix())
     .execute(&state.pool)
@@ -649,10 +670,9 @@ async fn boomlings_creds(state: &AppState) -> AppResult<(i64, i64, String, Strin
     )
     .fetch_optional(&state.pool)
     .await?;
-    let (username, acc, player) = row
-        .ok_or_else(|| AppError::msg("not logged in"))?;
-    let password = security::get_password()?
-        .ok_or_else(|| AppError::msg("credentials not stored"))?;
+    let (username, acc, player) = row.ok_or_else(|| AppError::msg("not logged in"))?;
+    let password =
+        security::get_password()?.ok_or_else(|| AppError::msg("credentials not stored"))?;
     Ok((
         acc.and_then(|s| s.parse().ok()).unwrap_or(0),
         player.unwrap_or(0),
@@ -684,7 +704,14 @@ pub async fn boomlings_download_save(
     tokio::fs::write(&ll_tmp, &ll).await?;
     tokio::fs::rename(&gm_tmp, save_dir.join("CCGameManager.dat")).await?;
     tokio::fs::rename(&ll_tmp, save_dir.join("CCLocalLevels.dat")).await?;
-    db::log_operation(&state.pool, "boomlings_download_save", None, "ok", Some(&meta)).await?;
+    db::log_operation(
+        &state.pool,
+        "boomlings_download_save",
+        None,
+        "ok",
+        Some(&meta),
+    )
+    .await?;
     Ok(boomlings::SyncResult {
         downloaded: true,
         game_version: None,
@@ -694,9 +721,7 @@ pub async fn boomlings_download_save(
 }
 
 #[tauri::command]
-pub async fn boomlings_upload_save(
-    state: State<'_, Arc<AppState>>,
-) -> AppResult<String> {
+pub async fn boomlings_upload_save(state: State<'_, Arc<AppState>>) -> AppResult<String> {
     let info = resolve_game(&state).await?;
     if info.running {
         return Err(AppError::GameRunning);
@@ -718,7 +743,9 @@ pub async fn boomlings_upload_save(
 // ---------- proton ----------
 
 #[tauri::command]
-pub async fn list_proton_tools(state: State<'_, Arc<AppState>>) -> AppResult<Vec<proton::ProtonTool>> {
+pub async fn list_proton_tools(
+    state: State<'_, Arc<AppState>>,
+) -> AppResult<Vec<proton::ProtonTool>> {
     let steam = resolve_steam(&state).await?;
     let selected = proton::selected_tool(&steam.root);
     Ok(proton::list_tools(&steam.root, selected.as_deref()))
@@ -731,7 +758,14 @@ pub async fn select_proton_tool(
 ) -> AppResult<()> {
     let steam = resolve_steam(&state).await?;
     proton::select_tool(&steam.root, tool_name.as_deref())?;
-    db::log_operation(&state.pool, "select_proton", tool_name.as_deref(), "ok", None).await?;
+    db::log_operation(
+        &state.pool,
+        "select_proton",
+        tool_name.as_deref(),
+        "ok",
+        None,
+    )
+    .await?;
     Ok(())
 }
 
@@ -746,7 +780,10 @@ pub async fn install_ge_proton(
     let client = reqwest::Client::builder()
         .user_agent("ReverseGeometry/1.0")
         .build()?;
-    let _ = app.emit("proton-progress", serde_json::json!({"stage":"fetching-release"}));
+    let _ = app.emit(
+        "proton-progress",
+        serde_json::json!({"stage":"fetching-release"}),
+    );
     let rel: serde_json::Value = client
         .get("https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest")
         .send()
@@ -766,15 +803,19 @@ pub async fn install_ge_proton(
         })
         .cloned()
         .ok_or_else(|| AppError::msg("no GE-Proton tarball in latest release"))?;
-    let url = asset["browser_download_url"].as_str().unwrap_or_default().to_string();
+    let url = asset["browser_download_url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let name = asset["name"].as_str().unwrap_or("GE-Proton").to_string();
 
     let tmp = std::env::temp_dir().join(format!("rg-geproton-{}.tar.gz", util::now_unix()));
     {
-        let mut resp = client.get(&url).send().await?;
+        let resp = client.get(&url).send().await?;
         let mut file = tokio::fs::File::create(&tmp).await?;
         use tokio::io::AsyncWriteExt;
-        while let Some(chunk) = futures_util::StreamExt::next(&mut resp.bytes_stream()).await {
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
             let chunk = chunk?;
             file.write_all(&chunk).await?;
         }
@@ -816,7 +857,14 @@ pub async fn install_ge_proton(
     }
     tokio::fs::rename(&inner, &dest).await?;
     let _ = tokio::fs::remove_dir_all(&staging).await;
-    db::log_operation(&state.pool, "install_ge_proton", Some(&tag), "ok", Some(&name)).await?;
+    db::log_operation(
+        &state.pool,
+        "install_ge_proton",
+        Some(&tag),
+        "ok",
+        Some(&name),
+    )
+    .await?;
     let _ = app.emit("proton-progress", serde_json::json!({"stage":"done"}));
     Ok(tool_name)
 }

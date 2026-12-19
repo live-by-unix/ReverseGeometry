@@ -156,7 +156,16 @@ impl<'a> Parser<'a> {
 /// (e.g. `"AppState" { ... }`) or be a bare object.
 pub fn parse(text: &str) -> Result<VdfValue, String> {
     let mut p = Parser::new(text);
-    p.parse_object()
+    p.skip_ws();
+    match p.peek() {
+        Some(b'{') => p.parse_object(),
+        Some(_) => {
+            let key = p.read_token()?;
+            let value = p.parse_object()?;
+            Ok(VdfValue::Object(vec![(key, value)]))
+        }
+        None => Err("empty input".into()),
+    }
 }
 
 /// Parse the contents of an appmanifest/acf-style file, returning the inner
