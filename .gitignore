@@ -28,3 +28,4 @@ diagnostics/
 # Test artifacts
 coverage/
 *.log
+tsconfig.tsbuildinfo
