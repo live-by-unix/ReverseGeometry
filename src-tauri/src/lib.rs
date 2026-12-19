@@ -109,7 +109,7 @@ async fn maybe_auto_backup(pool: &sqlx::SqlitePool) -> crate::error::AppResult<(
             .await?;
     let now = util::now_unix();
     let due = last
-        .and_then(|t| if t == 0 { None } else { Some(t) })
+        .filter(|&t| t != 0)
         .map(|t| now - t >= interval)
         .unwrap_or(true);
     if !due {
