@@ -61,7 +61,7 @@ jobs:
       - name: Checksums
         run: |
           cd src-tauri/target/${{ matrix.target }}/release/bundle
-          find . -type f \( -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.sig" \) -exec sh -c 'shasum -a 256 "$1"' _ {} \; > ../../../../sha256sums-macos-${{ matrix.suffix }}.txt
+          find . -type f \( -name "*.dmg" -o -name "*.app.tar.gz" \) -exec shasum -a 256 {} \; > "$GITHUB_WORKSPACE/sha256sums-macos-${{ matrix.suffix }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.suffix }}
@@ -89,14 +89,14 @@ jobs:
       - name: Checksums
         run: |
           cd src-tauri/target/release/bundle
-          find . -type f \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} \; > ../../../../sha256sums-linux.txt
+          find appimage deb rpm -type f \( -name "ReverseGeometry_*" -o -name "*.deb" -o -name "*.rpm" \) -exec shasum -a 256 {} \; > "$GITHUB_WORKSPACE/sha256sums-linux.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
-            src-tauri/target/release/bundle/**/*.AppImage
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.rpm
+            src-tauri/target/release/bundle/appimage/ReverseGeometry_*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
             sha256sums-linux.txt
 
   release:
@@ -111,7 +111,7 @@ jobs:
       - name: Merge artifacts
         run: |
           mkdir -p release-assets
-          find artifacts -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" -o -name "*.app.tar.gz" -o -name "sha256sums-*" \) -exec cp {} release-assets/ \;
+          find artifacts -type f \( -name "ReverseGeometry_*" -o -name "sha256sums-*" \) -exec cp {} release-assets/ \;
           ls -la release-assets
       - name: Publish release
         uses: softprops/action-gh-release@v2
